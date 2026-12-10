@@ -2,14 +2,25 @@
   "startNodeID": "node_1",
   "allNodes": [
     {
-      "graphPosition": {
-        "x": 145,
-        "y": 118
-      },
-      "nextNodeID": "",
       "nodeID": "node_1",
       "speakerName": "Narrator",
       "dialogueText": "Hello! Edit this dialogue node or add new ones.",
+      "nextNodeID": "node_2",
+      "graphPosition": {
+        "x": 131,
+        "y": 167
+      },
+      "choices": []
+    },
+    {
+      "graphPosition": {
+        "x": 475,
+        "y": 129
+      },
+      "nextNodeID": "",
+      "nodeID": "node_2",
+      "speakerName": "",
+      "dialogueText": "",
       "choices": []
     }
   ]
