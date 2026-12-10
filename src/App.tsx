@@ -24,6 +24,10 @@ import {
   Sun,
   FolderOpen,
   ClipboardPaste,
+  CloudUpload,
+  CloudDownload,
+  CheckCircle2,
+  Clock,
 } from 'lucide-react';
 
 import {
@@ -36,11 +40,13 @@ import {
 import {
   createLibraryEntry,
   downloadContainerJson,
+  getContainerSendStatus,
   loadLibraryFromLocalStorage,
   parseDialogueContainerJson,
   saveLibraryToLocalStorage,
   serializeDialogueContainer,
   type ContainerLibrary,
+  type GitHubSyncInfo,
 } from './utils/jsonIO';
 import {
   DialogueNodeCard,
@@ -49,6 +55,10 @@ import {
 import { NodeInspector } from './components/NodeInspector';
 import { ContainerManagerModal } from './components/ContainerManagerModal';
 import { PasteJsonModal } from './components/PasteJsonModal';
+import {
+  GitHubSyncModal,
+  type GitHubModalTab,
+} from './components/GitHubSyncModal';
 import './App.css';
 
 const nodeTypes = {
@@ -102,6 +112,11 @@ export function App() {
   const [mobileInspectorOpen, setMobileInspectorOpen] = useState(false);
   const [managerOpen, setManagerOpen] = useState(false);
   const [pasteOpen, setPasteOpen] = useState(false);
+  const [githubModalOpen, setGithubModalOpen] = useState(false);
+  const [githubModalTab, setGithubModalTab] = useState<GitHubModalTab>('send');
+  const [githubTargetEntryId, setGithubTargetEntryId] = useState<string | null>(
+    null
+  );
   const [copied, setCopied] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [darkMode, setDarkMode] = useState<boolean>(() => {
@@ -381,12 +396,11 @@ export function App() {
     setMobileInspectorOpen(false);
   };
 
-  const handleCreateContainer = () => {
+  const handleCreateContainer = (name: string) => {
+    const trimmed = name.trim();
+    if (!trimmed) return;
     const fresh = createInitialContainer();
-    const entry = createLibraryEntry(
-      `会話データ ${library.items.length + 1}`,
-      fresh
-    );
+    const entry = createLibraryEntry(trimmed, fresh);
     setLibrary((prev) => ({
       activeId: entry.id,
       items: [entry, ...prev.items],
@@ -406,7 +420,8 @@ export function App() {
     const src = library.items.find((i) => i.id === id);
     if (!src) return;
     const cloned = JSON.parse(JSON.stringify(src.container)) as DialogueContainer;
-    const entry = createLibraryEntry(`${src.name} (コピー)`, cloned);
+    const dupName = src.name.trim() ? `${src.name.trim()} (コピー)` : '';
+    const entry = createLibraryEntry(dupName, cloned);
     setLibrary((prev) => ({
       activeId: entry.id,
       items: [entry, ...prev.items],
@@ -424,6 +439,71 @@ export function App() {
     });
   };
 
+  const handleRecordGitHubSync = useCallback(
+    (entryId: string, syncInfo: GitHubSyncInfo) => {
+      setLibrary((prev) => ({
+        ...prev,
+        items: prev.items.map((item) =>
+          item.id === entryId ? { ...item, githubSync: syncInfo } : item
+        ),
+      }));
+    },
+    []
+  );
+
+  const handleImportFromGitHubAsNew = useCallback(
+    (name: string, imported: DialogueContainer, syncInfo: GitHubSyncInfo) => {
+      const entry = {
+        ...createLibraryEntry(name, imported),
+        githubSync: syncInfo,
+      };
+      setLibrary((prev) => ({
+        activeId: entry.id,
+        items: [entry, ...prev.items],
+      }));
+      setSelectedNodeId(
+        imported.startNodeID || imported.allNodes[0]?.nodeID || null
+      );
+      setMobileInspectorOpen(false);
+      setErrorMsg(null);
+    },
+    []
+  );
+
+  const handleImportFromGitHubOverwrite = useCallback(
+    (imported: DialogueContainer, syncInfo: GitHubSyncInfo) => {
+      setLibrary((prev) => {
+        const currentEntry =
+          prev.items.find((i) => i.id === prev.activeId) ?? prev.items[0];
+        return {
+          ...prev,
+          items: prev.items.map((item) =>
+            item.id === currentEntry.id
+              ? {
+                  ...item,
+                  updatedAt: new Date().toISOString(),
+                  container: imported,
+                  githubSync: syncInfo,
+                }
+              : item
+          ),
+        };
+      });
+      setSelectedNodeId(
+        imported.startNodeID || imported.allNodes[0]?.nodeID || null
+      );
+      setMobileInspectorOpen(false);
+      setErrorMsg(null);
+    },
+    []
+  );
+
+  const openGitHubModal = (tab: GitHubModalTab, entryId?: string) => {
+    setGithubModalTab(tab);
+    setGithubTargetEntryId(entryId ?? activeEntry.id);
+    setGithubModalOpen(true);
+  };
+
   const handleReset = () => {
     if (!window.confirm('現在の会話データをリセットして、初期状態に戻しますか？')) return;
     const fresh = createInitialContainer();
@@ -434,6 +514,7 @@ export function App() {
   const selectedNode =
     container.allNodes.find((n) => n.nodeID === selectedNodeId) ?? null;
   const allNodeIds = container.allNodes.map((n) => n.nodeID);
+  const activeSendStatus = getContainerSendStatus(activeEntry);
 
   return (
     <div className="app-shell" data-theme={darkMode ? 'dark' : 'light'}>
@@ -443,9 +524,36 @@ export function App() {
             type="button"
             className="btn-secondary btn-sm"
             onClick={() => setManagerOpen(true)}
-            title="保存済みの会話コンテナを切り替え・整理"
+            title="保存済みの会話コンテナを切り替え・整理・送信状況を確認"
           >
-            <FolderOpen size={15} /> <span>{activeEntry.name}</span>
+            <FolderOpen size={15} /> <span>一覧 ({library.items.length})</span>
+          </button>
+          <input
+            type="text"
+            className={`toolbar-name-input ${!activeEntry.name.trim() ? 'is-empty' : ''}`}
+            value={activeEntry.name}
+            onChange={(e) => handleRenameContainer(activeEntry.id, e.target.value)}
+            placeholder="なんのコンテナか入力..."
+            aria-label="コンテナ名"
+            title="この会話コンテナの名前（なんの会話か入力してください）"
+          />
+          <button
+            type="button"
+            className={`toolbar-sync-pill sync-${activeSendStatus}`}
+            onClick={() => openGitHubModal('send', activeEntry.id)}
+            title="現在のコンテナのGitHub送信状況（クリックで送信モーダルを開く）"
+          >
+            {activeSendStatus === 'synced' && (
+              <>
+                <CheckCircle2 size={12} /> <span>GitHub送信済</span>
+              </>
+            )}
+            {activeSendStatus === 'modified' && (
+              <>
+                <Clock size={12} /> <span>未送信の変更</span>
+              </>
+            )}
+            {activeSendStatus === 'unsent' && <span>未送信</span>}
           </button>
           <span className="node-count">{container.allNodes.length} 件の会話</span>
         </div>
@@ -457,6 +565,24 @@ export function App() {
             onClick={handleAddNode}
           >
             <Plus size={16} /> <span>会話ノードを追加</span>
+          </button>
+
+          <button
+            type="button"
+            className="btn-secondary"
+            onClick={() => openGitHubModal('send', activeEntry.id)}
+            title="コンテナデータをGitHubへ送信"
+          >
+            <CloudUpload size={16} /> <span>GitHub送信</span>
+          </button>
+
+          <button
+            type="button"
+            className="btn-secondary"
+            onClick={() => openGitHubModal('receive')}
+            title="GitHubからJSONを受信してプレビュー"
+          >
+            <CloudDownload size={16} /> <span>GitHub受信</span>
           </button>
 
           <button
@@ -487,7 +613,12 @@ export function App() {
           <button
             type="button"
             className="btn-secondary"
-            onClick={() => downloadContainerJson(container, `${activeEntry.name}.json`)}
+            onClick={() =>
+              downloadContainerJson(
+                container,
+                `${activeEntry.name.trim() || 'dialogue_container'}.json`
+              )
+            }
             title="JSONファイルとして保存"
           >
             <Download size={16} /> <span>書き出す</span>
@@ -594,12 +725,28 @@ export function App() {
         onRename={handleRenameContainer}
         onDuplicate={handleDuplicateContainer}
         onDelete={handleDeleteContainer}
+        onSendToGitHub={(id) => {
+          setManagerOpen(false);
+          openGitHubModal('send', id);
+        }}
       />
 
       <PasteJsonModal
         isOpen={pasteOpen}
         onClose={() => setPasteOpen(false)}
         onImportText={handleImportText}
+      />
+
+      <GitHubSyncModal
+        isOpen={githubModalOpen}
+        initialTab={githubModalTab}
+        initialTargetEntryId={githubTargetEntryId}
+        items={library.items}
+        activeId={library.activeId}
+        onClose={() => setGithubModalOpen(false)}
+        onRecordGitHubSync={handleRecordGitHubSync}
+        onImportAsNew={handleImportFromGitHubAsNew}
+        onImportOverwrite={handleImportFromGitHubOverwrite}
       />
     </div>
   );

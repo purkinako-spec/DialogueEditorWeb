@@ -8,12 +8,26 @@ import {
 const LEGACY_STORAGE_KEY = 'dialogue_container_editor_v1';
 const LIBRARY_STORAGE_KEY = 'dialogue_container_library_v1';
 
+export interface GitHubSyncInfo {
+  owner: string;
+  repo: string;
+  branch: string;
+  path: string;
+  lastSentAt: string;
+  lastSentHash: string;
+  htmlUrl?: string;
+  commitUrl?: string;
+}
+
 export interface SavedContainerEntry {
   id: string;
   name: string;
   updatedAt: string;
   container: DialogueContainer;
+  githubSync?: GitHubSyncInfo;
 }
+
+export type ContainerSendStatus = 'synced' | 'modified' | 'unsent';
 
 export interface ContainerLibrary {
   activeId: string;
@@ -127,10 +141,10 @@ export function loadLibraryFromLocalStorage(): ContainerLibrary {
     const initialContainer = legacy
       ? parseDialogueContainerJson(legacy)
       : createInitialContainer();
-    const first = createLibraryEntry('会話データ 1', initialContainer);
+    const first = createLibraryEntry('', initialContainer);
     return { activeId: first.id, items: [first] };
   } catch {
-    const first = createLibraryEntry('会話データ 1', createInitialContainer());
+    const first = createLibraryEntry('', createInitialContainer());
     return { activeId: first.id, items: [first] };
   }
 }
@@ -142,3 +156,33 @@ export function saveLibraryToLocalStorage(library: ContainerLibrary): void {
     // Ignore storage quota errors
   }
 }
+
+export function computeContainerHash(container: DialogueContainer): string {
+  const str = serializeDialogueContainer(container);
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < str.length; i++) {
+    hash ^= str.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193);
+  }
+  return `${(hash >>> 0).toString(16)}_${str.length}`;
+}
+
+export function getContainerSendStatus(entry: SavedContainerEntry): ContainerSendStatus {
+  if (!entry.githubSync) return 'unsent';
+  const currentHash = computeContainerHash(entry.container);
+  return currentHash === entry.githubSync.lastSentHash ? 'synced' : 'modified';
+}
+
+export function isSafeGitHubUrl(url?: string): boolean {
+  if (!url) return false;
+  try {
+    const parsed = new URL(url);
+    return (
+      parsed.protocol === 'https:' &&
+      (parsed.hostname === 'github.com' || parsed.hostname.endsWith('.github.com'))
+    );
+  } catch {
+    return false;
+  }
+}
+
