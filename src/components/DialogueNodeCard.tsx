@@ -25,7 +25,7 @@ export const DialogueNodeCard = memo(function DialogueNodeCard({
       <Handle
         type="target"
         position={Position.Left}
-        className="node-handle target-handle"
+        className="node-handle target-handle nopan"
       />
 
       <div className="node-header">
@@ -64,7 +64,7 @@ export const DialogueNodeCard = memo(function DialogueNodeCard({
             type="source"
             position={Position.Right}
             id="next"
-            className="node-handle source-handle"
+            className="node-handle source-handle nopan"
           />
         </div>
       ) : (
@@ -78,7 +78,7 @@ export const DialogueNodeCard = memo(function DialogueNodeCard({
                 type="source"
                 position={Position.Right}
                 id={`choice-${idx}`}
-                className="node-handle source-handle"
+                className="node-handle source-handle nopan"
               />
             </div>
           ))}

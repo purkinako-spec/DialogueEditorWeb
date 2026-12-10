@@ -55,10 +55,12 @@ body,
   padding: 0;
   width: 100%;
   height: 100%;
+  height: 100dvh;
   background: var(--bg);
   color: var(--text-body);
   font-family: var(--font-sans);
   overflow: hidden;
+  overscroll-behavior: none;
   -webkit-font-smoothing: antialiased;
 }
 
@@ -67,6 +69,7 @@ body,
   flex-direction: column;
   width: 100%;
   height: 100%;
+  height: 100dvh;
   background: var(--bg);
   color: var(--text-body);
 }
@@ -274,6 +277,12 @@ button:disabled {
   font-weight: 600;
 }
 
+.app-shell .react-flow,
+.app-shell .react-flow__viewport,
+.app-shell .react-flow__node {
+  touch-action: none;
+}
+
 /* Custom Node Card */
 .dialogue-node-card {
   width: 248px;
@@ -284,6 +293,10 @@ button:disabled {
   color: var(--text-body);
   box-shadow: 0 2px 8px rgba(15, 23, 42, 0.08);
   transition: border-color var(--transition), box-shadow var(--transition);
+  touch-action: none;
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
 }
 
 .dialogue-node-card.selected {
@@ -356,19 +369,44 @@ button:disabled {
   color: var(--text-muted);
 }
 
-.choice-label {
+.choice-label,
+.handle-label {
   max-width: 196px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  padding-right: 6px;
+  padding-right: 16px;
 }
 
 .node-handle {
-  width: 10px !important;
-  height: 10px !important;
+  width: 12px !important;
+  height: 12px !important;
   background: var(--accent) !important;
   border: 2px solid var(--surface) !important;
+  touch-action: none;
+  -webkit-tap-highlight-color: transparent;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+.node-handle::after {
+  content: '';
+  position: absolute;
+  top: -10px;
+  bottom: -10px;
+  left: -16px;
+  right: -16px;
+  border-radius: 999px;
+}
+
+.react-flow__handle.connectingfrom,
+.react-flow__handle.clickconnecting {
+  box-shadow: 0 0 0 5px var(--accent-dim), 0 0 0 2px var(--accent);
+  transform: scale(1.25);
+}
+
+.react-flow__handle.connectionindicator:hover {
+  transform: scale(1.2);
 }
 
 /* Inspector Sidebar */
@@ -531,8 +569,45 @@ button:disabled {
     display: inline-flex;
   }
 
+  .top-toolbar {
+    padding: 8px 10px;
+    gap: 8px;
+  }
+
   .toolbar-actions button span {
     display: none;
+  }
+
+  .dialogue-node-card {
+    width: 216px;
+  }
+
+  .node-footer-single,
+  .node-choice-row {
+    min-height: 34px;
+    padding: 7px 0;
+  }
+
+  .node-handle {
+    width: 16px !important;
+    height: 16px !important;
+  }
+
+  .node-handle::after {
+    top: -10px;
+    bottom: -10px;
+    left: -18px;
+    right: -18px;
+  }
+
+  .field-group input,
+  .field-group textarea,
+  .field-group select,
+  .toolbar-name-input,
+  .paste-textarea,
+  .gh-direct-bar input,
+  .rename-row input {
+    font-size: 16px;
   }
 
   .inspector-sidebar {
@@ -541,7 +616,9 @@ button:disabled {
     right: 0;
     bottom: 0;
     width: 100%;
-    height: 75vh;
+    height: 60vh;
+    height: 60dvh;
+    max-height: 65dvh;
     z-index: 50;
     border-left: none;
     border-top: 1px solid var(--border);
@@ -557,7 +634,7 @@ button:disabled {
 
   .mobile-inspector-fab {
     position: absolute;
-    bottom: 16px;
+    bottom: max(16px, env(safe-area-inset-bottom));
     right: 16px;
     z-index: 20;
     background: var(--accent);
@@ -1655,8 +1732,27 @@ button:disabled {
   border-radius: var(--radius);
 }
 
+.graph-panel-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
 .graph-panel-btn {
   box-shadow: 0 2px 6px rgba(15, 23, 42, 0.16);
+}
+
+.graph-connect-hint {
+  background: var(--header-bg);
+  color: #fcfaf2;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius);
+  padding: 5px 10px;
+  font-size: 12px;
+  font-weight: 600;
+  box-shadow: 0 2px 8px rgba(15, 23, 42, 0.25);
+  pointer-events: none;
 }
 
 .inline-alert-info {

@@ -1,11 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ReactFlow,
+  ReactFlowProvider,
   Background,
   Controls,
   MiniMap,
   Panel,
   useNodesState,
+  useReactFlow,
   type Connection,
   type Edge,
   type Node,
@@ -28,6 +30,8 @@ import {
   Play,
   HelpCircle,
   LayoutGrid,
+  Maximize2,
+  Trash2,
 } from 'lucide-react';
 
 import {
@@ -66,6 +70,16 @@ const nodeTypes = {
   dialogueNode: DialogueNodeCard,
 };
 
+function toFinitePosition(
+  pos: { x: number; y: number } | undefined,
+  fallback = { x: 120, y: 120 },
+): { x: number; y: number } {
+  if (!pos || !Number.isFinite(pos.x) || !Number.isFinite(pos.y)) {
+    return fallback;
+  }
+  return { x: pos.x, y: pos.y };
+}
+
 function buildFlowNodes(
   container: DialogueContainer,
   selectedNodeId: string | null,
@@ -80,6 +94,7 @@ function buildFlowNodes(
     const existing = prevById?.get(dn.nodeID);
     const isStart = dn.nodeID === container.startNodeID;
     const isSelected = dn.nodeID === selectedNodeId;
+    const safePos = toFinitePosition(dn.graphPosition);
     const missingTarget =
       (dn.choices.length === 0 &&
         Boolean(dn.nextNodeID) &&
@@ -88,13 +103,13 @@ function buildFlowNodes(
 
     if (
       existing &&
-      existing.data.dialogueNode === dn &&
-      existing.data.isStart === isStart &&
-      Boolean(existing.data.missingTarget) === missingTarget &&
-      Boolean(existing.selected) === isSelected &&
       (existing.dragging ||
-        (existing.position.x === dn.graphPosition.x &&
-          existing.position.y === dn.graphPosition.y))
+        (existing.data.dialogueNode === dn &&
+          existing.data.isStart === isStart &&
+          Boolean(existing.data.missingTarget) === missingTarget &&
+          Boolean(existing.selected) === isSelected &&
+          existing.position.x === safePos.x &&
+          existing.position.y === safePos.y))
     ) {
       return existing;
     }
@@ -103,7 +118,7 @@ function buildFlowNodes(
       ...existing,
       id: dn.nodeID,
       type: 'dialogueNode',
-      position: existing?.dragging ? existing.position : dn.graphPosition,
+      position: existing?.dragging ? existing.position : safePos,
       selected: isSelected,
       data: {
         dialogueNode: dn,
@@ -114,7 +129,12 @@ function buildFlowNodes(
   });
 }
 
-export function App() {
+function DialogueEditorApp() {
+  const { fitView, screenToFlowPosition } = useReactFlow<
+    Node<DialogueFlowNodeData>,
+    Edge
+  >();
+
   const [library, setLibrary] = useState<ContainerLibrary>(() =>
     loadLibraryFromLocalStorage(),
   );
@@ -158,10 +178,15 @@ export function App() {
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(
     () => container.startNodeID || container.allNodes[0]?.nodeID || null,
   );
+  const [selectedEdgeId, setSelectedEdgeId] = useState<string | null>(null);
+  const [connectingHint, setConnectingHint] = useState(false);
   const [nodes, setNodes, handleFlowNodesChange] = useNodesState<
     Node<DialogueFlowNodeData>
   >(buildFlowNodes(container, selectedNodeId));
   const isDraggingRef = useRef(false);
+  const lastDragEndAtRef = useRef(0);
+  const lastConnectEndAtRef = useRef(0);
+  const graphAreaRef = useRef<HTMLDivElement>(null);
 
   const [mobileInspectorOpen, setMobileInspectorOpen] = useState(false);
   const [localDataOpen, setLocalDataOpen] = useState(false);
@@ -178,6 +203,12 @@ export function App() {
     return localStorage.getItem('dialogue_editor_theme') === 'dark';
   });
 
+  const scheduleFitView = useCallback(() => {
+    window.setTimeout(() => {
+      fitView({ padding: 0.22, duration: 220, maxZoom: 1.2 });
+    }, 50);
+  }, [fitView]);
+
   useEffect(() => {
     localStorage.setItem('dialogue_editor_theme', darkMode ? 'dark' : 'light');
   }, [darkMode]);
@@ -187,9 +218,37 @@ export function App() {
   }, [library]);
 
   useEffect(() => {
+    const resetTransientTouchState = () => {
+      isDraggingRef.current = false;
+      setConnectingHint(false);
+    };
+    window.addEventListener('touchcancel', resetTransientTouchState);
+    window.addEventListener('pointercancel', resetTransientTouchState);
+    window.addEventListener('blur', resetTransientTouchState);
+    return () => {
+      window.removeEventListener('touchcancel', resetTransientTouchState);
+      window.removeEventListener('pointercancel', resetTransientTouchState);
+      window.removeEventListener('blur', resetTransientTouchState);
+    };
+  }, []);
+
+  useEffect(() => {
     if (isDraggingRef.current) return;
-    setNodes((prev) => buildFlowNodes(container, selectedNodeId, prev));
-  }, [container, selectedNodeId]);
+    setNodes((prev) => {
+      const next = buildFlowNodes(container, selectedNodeId, prev);
+      if (
+        next.length === prev.length &&
+        next.every((n, idx) => n === prev[idx])
+      ) {
+        return prev;
+      }
+      return next;
+    });
+  }, [container, selectedNodeId, setNodes]);
+
+  useEffect(() => {
+    scheduleFitView();
+  }, [activeEntry.id, scheduleFitView]);
 
   const flowEdges: Edge[] = useMemo(() => {
     const edges: Edge[] = [];
@@ -198,23 +257,27 @@ export function App() {
     for (const dn of container.allNodes) {
       if (dn.choices.length === 0) {
         if (dn.nextNodeID && nodeIds.has(dn.nextNodeID)) {
+          const edgeId = `${dn.nodeID}__next__${dn.nextNodeID}`;
           edges.push({
-            id: `${dn.nodeID}__next__${dn.nextNodeID}`,
+            id: edgeId,
             source: dn.nodeID,
             sourceHandle: 'next',
             target: dn.nextNodeID,
+            selected: edgeId === selectedEdgeId,
             markerEnd: { type: MarkerType.ArrowClosed },
           });
         }
       } else {
         dn.choices.forEach((choice, idx) => {
           if (choice.targetNodeID && nodeIds.has(choice.targetNodeID)) {
+            const edgeId = `${dn.nodeID}__choice-${idx}__${choice.targetNodeID}`;
             edges.push({
-              id: `${dn.nodeID}__choice-${idx}__${choice.targetNodeID}`,
+              id: edgeId,
               source: dn.nodeID,
               sourceHandle: `choice-${idx}`,
               target: choice.targetNodeID,
               label: choice.choiceText || `Choice ${idx + 1}`,
+              selected: edgeId === selectedEdgeId,
               markerEnd: { type: MarkerType.ArrowClosed },
             });
           }
@@ -222,22 +285,44 @@ export function App() {
       }
     }
     return edges;
-  }, [container.allNodes]);
+  }, [container.allNodes, selectedEdgeId]);
 
   const onNodesChange: OnNodesChange<Node<DialogueFlowNodeData>> = useCallback(
     (changes) => {
       handleFlowNodesChange(changes);
 
+      const changeList = Array.from(changes);
+      const hasDragStart = changeList.some(
+        (c) => c.type === 'position' && c.dragging === true,
+      );
+      if (hasDragStart) {
+        isDraggingRef.current = true;
+      }
+
+      const hasDragEnd = changeList.some(
+        (c) => c.type === 'position' && c.dragging === false,
+      );
+      if (hasDragEnd) {
+        isDraggingRef.current = false;
+      }
+
       for (const c of changes) {
         if (c.type === 'select' && c.selected) {
           setSelectedNodeId(c.id);
+          setSelectedEdgeId(null);
         }
       }
 
       if (!isDraggingRef.current) {
         const committedPositions = new Map<string, { x: number; y: number }>();
         for (const c of changes) {
-          if (c.type === 'position' && c.dragging === false && c.position) {
+          if (
+            c.type === 'position' &&
+            c.dragging === false &&
+            c.position &&
+            Number.isFinite(c.position.x) &&
+            Number.isFinite(c.position.y)
+          ) {
             committedPositions.set(c.id, {
               x: Math.round(c.position.x),
               y: Math.round(c.position.y),
@@ -261,6 +346,7 @@ export function App() {
   const onNodeDragStart: OnNodeDrag<Node<DialogueFlowNodeData>> = useCallback(
     () => {
       isDraggingRef.current = true;
+      setSelectedEdgeId(null);
     },
     [],
   );
@@ -268,14 +354,24 @@ export function App() {
   const onNodeDragStop: OnNodeDrag<Node<DialogueFlowNodeData>> = useCallback(
     (_event, node, draggedNodes) => {
       isDraggingRef.current = false;
+      lastDragEndAtRef.current = Date.now();
       const moved =
         draggedNodes && draggedNodes.length > 0 ? draggedNodes : [node];
-      const movedPositions = new Map(
-        moved.map((n) => [
-          n.id,
-          { x: Math.round(n.position.x), y: Math.round(n.position.y) },
-        ]),
-      );
+      const movedPositions = new Map<string, { x: number; y: number }>();
+      for (const n of moved) {
+        if (
+          n?.position &&
+          Number.isFinite(n.position.x) &&
+          Number.isFinite(n.position.y)
+        ) {
+          movedPositions.set(n.id, {
+            x: Math.round(n.position.x),
+            y: Math.round(n.position.y),
+          });
+        }
+      }
+
+      if (movedPositions.size === 0) return;
 
       setContainer((prev) => {
         let changed = false;
@@ -293,6 +389,35 @@ export function App() {
         });
         return changed ? { ...prev, allNodes: nextNodes } : prev;
       });
+    },
+    [setContainer],
+  );
+
+  const deleteEdgeById = useCallback(
+    (edgeId: string) => {
+      const [sourceId, handleId] = edgeId.split('__');
+      setContainer((prev) => {
+        const nextNodes = prev.allNodes.map((dn) => {
+          if (dn.nodeID !== sourceId) return dn;
+          if (handleId === 'next') {
+            return { ...dn, nextNodeID: '' };
+          }
+          if (handleId?.startsWith('choice-')) {
+            const idx = Number(handleId.replace('choice-', ''));
+            if (!Number.isNaN(idx) && dn.choices[idx]) {
+              return {
+                ...dn,
+                choices: dn.choices.map((ch, i) =>
+                  i === idx ? { ...ch, targetNodeID: '' } : ch,
+                ),
+              };
+            }
+          }
+          return dn;
+        });
+        return { ...prev, allNodes: nextNodes };
+      });
+      setSelectedEdgeId((prev) => (prev === edgeId ? null : prev));
     },
     [setContainer],
   );
@@ -324,13 +449,17 @@ export function App() {
 
         return { ...prev, allNodes: nextNodes };
       });
+      setSelectedEdgeId(null);
     },
     [setContainer],
   );
 
   const onConnect = useCallback(
     (connection: Connection) => {
+      setConnectingHint(false);
+      lastConnectEndAtRef.current = Date.now();
       if (!connection.source || !connection.target) return;
+      if (connection.source === connection.target) return;
       setContainer((prev) => {
         const nextNodes = prev.allNodes.map((dn) => {
           if (dn.nodeID !== connection.source) return dn;
@@ -353,15 +482,30 @@ export function App() {
   );
 
   const handleAddNode = () => {
+    let targetPosition = { x: 160, y: 160 };
+    const rect = graphAreaRef.current?.getBoundingClientRect();
+    if (rect && rect.width > 0 && rect.height > 0) {
+      const flowCenter = screenToFlowPosition({
+        x: rect.left + rect.width / 2,
+        y: rect.top + rect.height / 2,
+      });
+      if (Number.isFinite(flowCenter.x) && Number.isFinite(flowCenter.y)) {
+        const stagger = ((container.allNodes.length % 4) - 1.5) * 24;
+        targetPosition = {
+          x: Math.round(flowCenter.x - 110 + stagger),
+          y: Math.round(flowCenter.y - 60 + stagger),
+        };
+      }
+    }
+
     setContainer((prev) => {
       const newId = generateUniqueNodeId(prev.allNodes);
-      const offset = (prev.allNodes.length % 5) * 40;
-      const newNode = createEmptyNode(newId, {
-        x: 160 + offset,
-        y: 160 + offset,
-      });
+      const newNode = createEmptyNode(newId, targetPosition);
       setSelectedNodeId(newId);
-      setMobileInspectorOpen(true);
+      setSelectedEdgeId(null);
+      if (window.innerWidth > 768) {
+        setMobileInspectorOpen(true);
+      }
       return {
         ...prev,
         startNodeID: prev.startNodeID || newId,
@@ -433,6 +577,7 @@ export function App() {
 
       return { ...prev, allNodes: nextNodes };
     });
+    scheduleFitView();
   };
 
   const handleUpdateNode = (updated: DialogueNode) => {
@@ -502,7 +647,9 @@ export function App() {
     setSelectedNodeId(
       parsed.startNodeID || parsed.allNodes[0]?.nodeID || null,
     );
+    setSelectedEdgeId(null);
     setErrorMsg(null);
+    scheduleFitView();
   };
 
   const handleImportAsNew = (name: string, parsed: DialogueContainer) => {
@@ -514,6 +661,7 @@ export function App() {
     setSelectedNodeId(
       parsed.startNodeID || parsed.allNodes[0]?.nodeID || null,
     );
+    setSelectedEdgeId(null);
     setMobileInspectorOpen(false);
     setErrorMsg(null);
   };
@@ -522,6 +670,8 @@ export function App() {
     const fresh = createInitialContainer();
     setContainer(fresh);
     setSelectedNodeId(fresh.startNodeID);
+    setSelectedEdgeId(null);
+    scheduleFitView();
   };
 
   const handleSelectContainer = (id: string) => {
@@ -606,10 +756,12 @@ export function App() {
       setSelectedNodeId(
         imported.startNodeID || imported.allNodes[0]?.nodeID || null,
       );
+      setSelectedEdgeId(null);
       setMobileInspectorOpen(false);
       setErrorMsg(null);
+      scheduleFitView();
     },
-    [],
+    [scheduleFitView],
   );
 
   const handleImportFromGitHubUpdateEntry = useCallback(
@@ -779,7 +931,7 @@ export function App() {
       )}
 
       <main className="editor-workspace">
-        <div className="graph-area">
+        <div className="graph-area" ref={graphAreaRef}>
           <ReactFlow
             nodes={nodes}
             edges={flowEdges}
@@ -789,30 +941,102 @@ export function App() {
             onNodeDragStop={onNodeDragStop}
             onEdgesChange={onEdgesChange}
             onConnect={onConnect}
+            onConnectStart={() => setConnectingHint(true)}
+            onConnectEnd={() => {
+              setConnectingHint(false);
+              lastConnectEndAtRef.current = Date.now();
+            }}
+            onClickConnectStart={() => setConnectingHint(true)}
+            onClickConnectEnd={() => {
+              setConnectingHint(false);
+              lastConnectEndAtRef.current = Date.now();
+            }}
+            isValidConnection={(conn) => conn.source !== conn.target}
+            nodeDragThreshold={2}
+            connectionDragThreshold={0}
+            connectionRadius={42}
+            minZoom={0.2}
+            maxZoom={2.5}
             onNodeClick={(_, node) => {
-              setSelectedNodeId(node.id);
-              setMobileInspectorOpen(true);
+              const now = Date.now();
+              if (
+                now - lastDragEndAtRef.current < 400 ||
+                now - lastConnectEndAtRef.current < 400
+              ) {
+                return;
+              }
+              setSelectedEdgeId(null);
+              const isMobile = window.innerWidth <= 768;
+              if (isMobile) {
+                if (selectedNodeId === node.id) {
+                  setMobileInspectorOpen(true);
+                } else {
+                  setSelectedNodeId(node.id);
+                }
+              } else {
+                setSelectedNodeId(node.id);
+              }
+            }}
+            onEdgeClick={(_, edge) => {
+              setSelectedEdgeId(edge.id);
+            }}
+            onPaneClick={() => {
+              setSelectedEdgeId(null);
+              setConnectingHint(false);
             }}
             forceColorMode={darkMode ? 'dark' : 'light'}
             fitView
+            fitViewOptions={{ padding: 0.22, maxZoom: 1.2 }}
             deleteKeyCode={['Backspace', 'Delete']}
           >
             <Background gap={18} size={1} />
             <Panel position="top-left">
-              <button
-                type="button"
-                className="btn-secondary btn-sm graph-panel-btn"
-                disabled={container.allNodes.length <= 1}
-                title={
-                  container.allNodes.length <= 1
-                    ? '2件以上のノードがあると自動整列できます'
-                    : '開始ノードから順に整列'
-                }
-                onClick={handleAutoLayout}
-              >
-                <LayoutGrid size={14} /> 自動整列
-              </button>
+              <div className="graph-panel-row">
+                <button
+                  type="button"
+                  className="btn-secondary btn-sm graph-panel-btn"
+                  disabled={container.allNodes.length <= 1}
+                  title={
+                    container.allNodes.length <= 1
+                      ? '2件以上のノードがあると自動整列できます'
+                      : '開始ノードから順に整列'
+                  }
+                  onClick={handleAutoLayout}
+                >
+                  <LayoutGrid size={14} /> 自動整列
+                </button>
+                <button
+                  type="button"
+                  className="btn-secondary btn-sm graph-panel-btn"
+                  disabled={container.allNodes.length === 0}
+                  title="すべてのノードが画面に収まるように表示"
+                  onClick={() =>
+                    fitView({ padding: 0.22, duration: 220, maxZoom: 1.2 })
+                  }
+                >
+                  <Maximize2 size={14} /> 全体表示
+                </button>
+              </div>
             </Panel>
+            {connectingHint && (
+              <Panel position="top-center">
+                <div className="graph-connect-hint">
+                  つなぎたい先の丸（またはノード端）までドラッグかタップしてください
+                </div>
+              </Panel>
+            )}
+            {selectedEdgeId &&
+              flowEdges.some((edge) => edge.id === selectedEdgeId) && (
+                <Panel position="bottom-center">
+                  <button
+                    type="button"
+                    className="btn-danger btn-sm graph-panel-btn"
+                    onClick={() => deleteEdgeById(selectedEdgeId)}
+                  >
+                    <Trash2 size={14} /> 選択中の線を削除
+                  </button>
+                </Panel>
+              )}
             <Controls />
             <MiniMap className="desktop-only" />
           </ReactFlow>
@@ -889,6 +1113,14 @@ export function App() {
 
       <HelpModal isOpen={helpOpen} onClose={() => setHelpOpen(false)} />
     </div>
+  );
+}
+
+export function App() {
+  return (
+    <ReactFlowProvider>
+      <DialogueEditorApp />
+    </ReactFlowProvider>
   );
 }
 

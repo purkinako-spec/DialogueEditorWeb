@@ -89,10 +89,10 @@ export function HelpModal({ isOpen, onClose }: HelpModalProps) {
                 <h4>2. 会話のつなぎ方・線の消し方</h4>
                 <ul>
                   <li>
-                    ノード右側の丸（出力ハンドル）から、つなぎたい次のノード左側の丸へドラッグすると接続できます。
+                    ノード右側の丸（出力ハンドル）から、つなぎたい次のノード左側の丸へドラッグすると接続できます（スマホでは丸をタップしてから接続先の丸をタップすることでも接続できます）。
                   </li>
                   <li>
-                    接続線を消したい場合は、線をクリックして選択し、<code>Delete</code> または <code>Backspace</code> キーを押します。
+                    接続線を消したい場合は、線をクリック/タップして選択し、<code>Delete</code> / <code>Backspace</code> キー、または画面下の <strong>「選択中の線を削除」</strong> を押します。
                   </li>
                 </ul>
               </div>
