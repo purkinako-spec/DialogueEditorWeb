@@ -49,68 +49,251 @@ export interface GitHubPushResult {
   pushedAt: string;
 }
 
-async function readJsonResponse<T>(resp: Response): Promise<T> {
-  const data = (await resp.json().catch(() => ({}))) as T & { error?: string };
+const GITHUB_TOKEN_STORAGE_KEY = 'dialogue_editor_github_token';
+
+export function getStoredGitHubToken(): string {
+  try {
+    return localStorage.getItem(GITHUB_TOKEN_STORAGE_KEY) || '';
+  } catch {
+    return '';
+  }
+}
+
+export function setStoredGitHubToken(token: string): void {
+  try {
+    const trimmed = token.trim();
+    if (trimmed) {
+      localStorage.setItem(GITHUB_TOKEN_STORAGE_KEY, trimmed);
+    } else {
+      localStorage.removeItem(GITHUB_TOKEN_STORAGE_KEY);
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function buildGitHubHeaders(requireToken = false): Record<string, string> {
+  const token = getStoredGitHubToken();
+  if (requireToken && !token) {
+    throw new Error('GitHub トークンが設定されていません。');
+  }
+  const headers: Record<string, string> = {
+    Accept: 'application/vnd.github+json',
+  };
+  if (token) {
+    headers.Authorization = `Bearer ${token}`;
+  }
+  return headers;
+}
+
+function encodeBase64Utf8(text: string): string {
+  const bytes = new TextEncoder().encode(text);
+  let binary = '';
+  for (let i = 0; i < bytes.length; i++) {
+    binary += String.fromCharCode(bytes[i]);
+  }
+  return btoa(binary);
+}
+
+function decodeBase64Utf8(base64: string): string {
+  const clean = base64.replace(/\s+/g, '');
+  const binary = atob(clean);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return new TextDecoder().decode(bytes);
+}
+
+async function readGitHubJson<T>(resp: Response): Promise<T> {
+  const data = (await resp.json().catch(() => ({}))) as T & {
+    message?: string;
+    error?: string;
+  };
   if (!resp.ok) {
-    throw new Error(data.error || `Request failed (${resp.status})`);
+    throw new Error(
+      data.message || data.error || `GitHub API エラー (${resp.status})`
+    );
   }
   return data;
 }
 
 export async function fetchGitHubConfigStatus(): Promise<GitHubConfigStatus> {
-  const resp = await fetch('/api/github/status');
-  return readJsonResponse<GitHubConfigStatus>(resp);
+  const hasToken = Boolean(getStoredGitHubToken());
+  return {
+    pushEnabled: hasToken,
+    defaultRepo: 'purkinako-spec/DialogueEditorWeb',
+    defaultBranch: 'main',
+    defaultFolder: 'dialogueContainers',
+  };
 }
 
 export async function fetchUserRepos(): Promise<GitHubRepoSummary[]> {
-  const resp = await fetch('/api/github/repos');
-  const data = await readJsonResponse<{ repos: GitHubRepoSummary[] }>(resp);
-  return data.repos;
+  const resp = await fetch(
+    'https://api.github.com/user/repos?sort=updated&per_page=100',
+    { headers: buildGitHubHeaders(true) }
+  );
+  const raw = await readGitHubJson<
+    Array<{
+      full_name: string;
+      owner: { login: string };
+      name: string;
+      private: boolean;
+      default_branch: string;
+      html_url: string;
+      updated_at: string;
+    }>
+  >(resp);
+
+  return raw.map((r) => ({
+    fullName: r.full_name,
+    owner: r.owner.login,
+    name: r.name,
+    private: r.private,
+    defaultBranch: r.default_branch,
+    htmlUrl: r.html_url,
+    updatedAt: r.updated_at,
+  }));
 }
 
 export async function fetchRepoBranches(
   owner: string,
-  repo: string,
+  repo: string
 ): Promise<{ defaultBranch: string; branches: string[] }> {
-  const params = new URLSearchParams({ owner, repo });
-  const resp = await fetch(`/api/github/branches?${params.toString()}`);
-  return readJsonResponse<{ defaultBranch: string; branches: string[] }>(resp);
+  const headers = buildGitHubHeaders(false);
+  const [repoResp, branchesResp] = await Promise.all([
+    fetch(`https://api.github.com/repos/${owner}/${repo}`, { headers }),
+    fetch(
+      `https://api.github.com/repos/${owner}/${repo}/branches?per_page=100`,
+      { headers }
+    ),
+  ]);
+  const repoData = await readGitHubJson<{ default_branch: string }>(repoResp);
+  const branchesData = await readGitHubJson<Array<{ name: string }>>(
+    branchesResp
+  );
+  return {
+    defaultBranch: repoData.default_branch || 'main',
+    branches: branchesData.map((b) => b.name),
+  };
 }
 
 export async function fetchRepoJsonTree(
   owner: string,
   repo: string,
   branch: string,
-  folder?: string,
+  folder?: string
 ): Promise<{ files: GitHubTreeFile[]; folder: string; truncated: boolean }> {
-  const params = new URLSearchParams({ owner, repo, branch });
-  if (folder && folder.trim()) {
-    params.set('folder', folder.trim());
-  }
-  const resp = await fetch(`/api/github/tree?${params.toString()}`);
-  return readJsonResponse<{ files: GitHubTreeFile[]; folder: string; truncated: boolean }>(resp);
+  const resp = await fetch(
+    `https://api.github.com/repos/${owner}/${repo}/git/trees/${encodeURIComponent(branch)}?recursive=1`,
+    { headers: buildGitHubHeaders(false) }
+  );
+  const data = await readGitHubJson<{
+    tree: Array<{ path: string; type: string; size?: number; sha: string }>;
+    truncated?: boolean;
+  }>(resp);
+
+  const normalizedFolder = folder?.trim().replace(/^\/+|\/+$/g, '') || '';
+  const files: GitHubTreeFile[] = (data.tree || [])
+    .filter((item) => {
+      if (item.type !== 'blob') return false;
+      if (!item.path.toLowerCase().endsWith('.json')) return false;
+      if (normalizedFolder) {
+        return item.path.startsWith(`${normalizedFolder}/`);
+      }
+      return true;
+    })
+    .map((item) => ({
+      path: item.path,
+      size: item.size ?? 0,
+      sha: item.sha,
+    }));
+
+  return {
+    files,
+    folder: normalizedFolder,
+    truncated: Boolean(data.truncated),
+  };
 }
 
 export async function fetchGitHubFile(
   owner: string,
   repo: string,
   branch: string,
-  filePath: string,
+  filePath: string
 ): Promise<GitHubFetchedFile> {
-  const params = new URLSearchParams({ owner, repo, branch, path: filePath });
-  const resp = await fetch(`/api/github/file?${params.toString()}`);
-  return readJsonResponse<GitHubFetchedFile>(resp);
+  const cleanPath = filePath.replace(/^\/+/, '');
+  const resp = await fetch(
+    `https://api.github.com/repos/${owner}/${repo}/contents/${cleanPath
+      .split('/')
+      .map(encodeURIComponent)
+      .join('/')}?ref=${encodeURIComponent(branch)}`,
+    { headers: buildGitHubHeaders(false) }
+  );
+  const data = await readGitHubJson<{
+    content: string;
+    sha: string;
+    html_url: string;
+    path: string;
+    size: number;
+  }>(resp);
+
+  return {
+    content: decodeBase64Utf8(data.content || ''),
+    sha: data.sha,
+    htmlUrl: data.html_url,
+    path: data.path,
+    size: data.size,
+  };
 }
 
 export async function pushContainerToGitHub(
-  payload: GitHubPushRequest,
+  payload: GitHubPushRequest
 ): Promise<GitHubPushResult> {
-  const resp = await fetch('/api/github/push', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(payload),
+  const headers = {
+    ...buildGitHubHeaders(true),
+    'Content-Type': 'application/json',
+  };
+  const cleanPath = payload.path.replace(/^\/+/, '');
+  const encodedPath = cleanPath.split('/').map(encodeURIComponent).join('/');
+  const apiUrl = `https://api.github.com/repos/${payload.owner}/${payload.repo}/contents/${encodedPath}`;
+
+  let existingSha: string | undefined;
+  const checkResp = await fetch(
+    `${apiUrl}?ref=${encodeURIComponent(payload.branch)}`,
+    { headers: buildGitHubHeaders(true) }
+  );
+  if (checkResp.ok) {
+    const existing = (await checkResp.json()) as { sha?: string };
+    existingSha = existing.sha;
+  }
+
+  const putResp = await fetch(apiUrl, {
+    method: 'PUT',
+    headers,
+    body: JSON.stringify({
+      message: payload.commitMessage || `Update ${cleanPath}`,
+      content: encodeBase64Utf8(payload.content),
+      branch: payload.branch,
+      ...(existingSha ? { sha: existingSha } : {}),
+    }),
   });
-  return readJsonResponse<GitHubPushResult>(resp);
+
+  const result = await readGitHubJson<{
+    content: { sha: string; html_url: string; path: string };
+    commit: { html_url: string };
+  }>(putResp);
+
+  return {
+    owner: payload.owner,
+    repo: payload.repo,
+    branch: payload.branch,
+    path: result.content.path,
+    sha: result.content.sha,
+    htmlUrl: result.content.html_url,
+    commitUrl: result.commit.html_url,
+    pushedAt: new Date().toISOString(),
+  };
 }
 
 export interface ParsedGitHubLocation {
