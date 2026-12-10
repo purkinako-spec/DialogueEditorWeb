@@ -1,0 +1,27 @@
+{
+  "startNodeID": "node_1",
+  "allNodes": [
+    {
+      "graphPosition": {
+        "x": 120,
+        "y": 120
+      },
+      "nextNodeID": "node_2",
+      "nodeID": "node_1",
+      "speakerName": "Narrator",
+      "dialogueText": "\nてすとこんてなでーた1",
+      "choices": []
+    },
+    {
+      "graphPosition": {
+        "x": 410,
+        "y": 89
+      },
+      "nextNodeID": "",
+      "nodeID": "node_2",
+      "speakerName": "",
+      "dialogueText": "",
+      "choices": []
+    }
+  ]
+}
