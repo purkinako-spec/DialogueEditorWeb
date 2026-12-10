@@ -111,8 +111,34 @@ async function readGitHubJson<T>(resp: Response): Promise<T> {
     error?: string;
   };
   if (!resp.ok) {
+    const rawDetail = data.message || data.error || '';
+    if (resp.status === 401) {
+      throw new Error(
+        '認証に失敗しました（401）: GitHub トークン (PAT) が無効、または期限切れです。「接続設定」からトークンを確認してください。',
+      );
+    }
+    if (resp.status === 403) {
+      throw new Error(
+        `アクセスが拒否されました（403）: トークンにリポジトリへの書き込み権限（Contents: Read & Write）がないか、APIの回数制限に達しています。${rawDetail ? `（${rawDetail}）` : ''}`,
+      );
+    }
+    if (resp.status === 404) {
+      throw new Error(
+        '対象が見つかりませんでした（404）: リポジトリ名・ブランチ名・ファイルパスが間違っているか、非公開リポジトリのためトークン設定が必要です。',
+      );
+    }
+    if (resp.status === 409) {
+      throw new Error(
+        '競合が発生しました（409）: GitHub側でファイルが更新された可能性があります。受信や再送信をもう一度お試しください。',
+      );
+    }
+    if (resp.status === 422) {
+      throw new Error(
+        `入力内容またはブランチに問題があります（422）: ブランチ名やファイルパスが正しいか確認してください。${rawDetail ? `（${rawDetail}）` : ''}`,
+      );
+    }
     throw new Error(
-      data.message || data.error || `GitHub API エラー (${resp.status})`
+      rawDetail || `GitHub API エラー (${resp.status})`,
     );
   }
   return data;

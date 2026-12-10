@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Play, RotateCcw, ArrowRight, X } from 'lucide-react';
+import { Play, RotateCcw, ArrowRight, X, ArrowLeft } from 'lucide-react';
 import type { DialogueContainer } from '../types/dialogue';
 
 interface PreviewModalProps {
@@ -15,41 +15,65 @@ export function PreviewModal({
   container,
   onClose,
 }: PreviewModalProps) {
-  const [currentNodeId, setCurrentNodeId] = useState<string>(
-    container.startNodeID || container.allNodes[0]?.nodeID || ''
-  );
+  const initialId =
+    container.startNodeID &&
+    container.allNodes.some((n) => n.nodeID === container.startNodeID)
+      ? container.startNodeID
+      : container.allNodes[0]?.nodeID || '';
+
+  const [history, setHistory] = useState<string[]>(initialId ? [initialId] : []);
 
   useEffect(() => {
     if (isOpen) {
-      setCurrentNodeId(
-        container.startNodeID || container.allNodes[0]?.nodeID || ''
-      );
+      setHistory(initialId ? [initialId] : []);
     }
-  }, [isOpen, container]);
+  }, [isOpen, initialId]);
 
   if (!isOpen) return null;
 
+  const currentNodeId = history[history.length - 1] ?? '';
   const currentNode = container.allNodes.find(
-    (n) => n.nodeID === currentNodeId
+    (n) => n.nodeID === currentNodeId,
   );
 
+  const handleAdvance = (targetId: string) => {
+    if (!targetId) return;
+    setHistory((prev) => [...prev, targetId]);
+  };
+
+  const handleBack = () => {
+    if (history.length <= 1) return;
+    setHistory((prev) => prev.slice(0, -1));
+  };
+
   const handleRestart = () => {
-    setCurrentNodeId(
-      container.startNodeID || container.allNodes[0]?.nodeID || ''
-    );
+    setHistory(initialId ? [initialId] : []);
   };
 
   return (
     <div className="modal-backdrop" onClick={onClose}>
       <div
-        className="modal-card preview-modal-card"
+        className="modal-card modal-card-medium"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="modal-header">
           <h3>
-            <Play size={16} /> プレビュー: {name}
+            <Play size={16} /> テスト再生: {name.trim() || '（名前未入力）'}
           </h3>
           <div className="modal-header-actions">
+            <button
+              type="button"
+              className="btn-secondary btn-sm"
+              disabled={history.length <= 1}
+              title={
+                history.length <= 1
+                  ? '開始地点のためこれ以上戻れません'
+                  : '1つ前の会話に戻る'
+              }
+              onClick={handleBack}
+            >
+              <ArrowLeft size={14} /> 戻る
+            </button>
             <button
               type="button"
               className="btn-secondary btn-sm"
@@ -69,64 +93,94 @@ export function PreviewModal({
           </div>
         </div>
 
-        <div className="modal-body preview-body">
-          {!currentNode ? (
-            <div className="preview-end-box">
-              <p>会話が終了しました。</p>
+        <div className="modal-body">
+          {container.allNodes.length === 0 ? (
+            <div className="empty-folder-note">
+              会話ノードがまだありません。「会話ノードを追加」からノードを作成してください。
+            </div>
+          ) : !currentNode ? (
+            <div className="sim-stage">
+              <div className="sim-end">
+                {currentNodeId
+                  ? `接続先のノード（ID: ${currentNodeId}）が見つかりませんでした。削除されたかIDが変更された可能性があります。`
+                  : '会話が終了しました。'}
+              </div>
               <button
                 type="button"
-                className="btn-primary"
+                className="btn-primary btn-sm sim-next-btn"
                 onClick={handleRestart}
               >
                 <RotateCcw size={14} /> 最初から再生
               </button>
             </div>
           ) : (
-            <div className="preview-stage">
-              <div className="preview-dialogue-box">
-                <div className="preview-speaker">
-                  {currentNode.speakerName || '（話者なし）'}
-                </div>
-                <div className="preview-text">
-                  {currentNode.dialogueText || '（セリフ未入力）'}
-                </div>
-                <div className="preview-node-id">ID: {currentNode.nodeID}</div>
+            <div className="sim-stage">
+              <div className="sim-node-meta">
+                <code>{currentNode.nodeID}</code>
+                {currentNode.nodeID === container.startNodeID && (
+                  <span className="start-badge">開始</span>
+                )}
+              </div>
+              {currentNode.speakerName && (
+                <div className="sim-speaker">{currentNode.speakerName}</div>
+              )}
+              <div className="sim-text">
+                {currentNode.dialogueText || '（セリフ未入力）'}
               </div>
 
               {currentNode.choices.length > 0 ? (
-                <div className="preview-choices">
-                  {currentNode.choices.map((choice, idx) => (
-                    <button
-                      key={idx}
-                      type="button"
-                      className="preview-choice-btn"
-                      onClick={() => setCurrentNodeId(choice.targetNodeID)}
-                    >
-                      <span>{choice.choiceText || `選択肢 ${idx + 1}`}</span>
-                      {choice.conditionKey && (
-                        <small className="preview-cond-tag">
-                          条件: {choice.conditionKey}
-                        </small>
-                      )}
-                    </button>
-                  ))}
+                <div className="sim-choices">
+                  {currentNode.choices.map((choice, idx) => {
+                    const targetExists = Boolean(
+                      choice.targetNodeID &&
+                      container.allNodes.some(
+                        (n) => n.nodeID === choice.targetNodeID,
+                      ),
+                    );
+                    const disabledReason = !choice.targetNodeID
+                      ? '分岐先ノードが未設定のため進めません'
+                      : !targetExists
+                        ? `分岐先「${choice.targetNodeID}」が存在しないため進めません`
+                        : undefined;
+                    return (
+                      <button
+                        key={idx}
+                        type="button"
+                        className="sim-choice-btn"
+                        disabled={!targetExists}
+                        title={disabledReason}
+                        onClick={() => handleAdvance(choice.targetNodeID)}
+                      >
+                        <span>
+                          {choice.choiceText || `選択肢 ${idx + 1}`}
+                          {choice.conditionKey && (
+                            <small className="sim-cond">
+                              {' '}
+                              [{choice.conditionKey}]
+                            </small>
+                          )}
+                        </span>
+                        <span className="sim-target">
+                          {targetExists
+                            ? `→ ${choice.targetNodeID}`
+                            : choice.targetNodeID
+                              ? `⚠ ${choice.targetNodeID} 不明`
+                              : '（未接続）'}
+                        </span>
+                      </button>
+                    );
+                  })}
                 </div>
+              ) : currentNode.nextNodeID ? (
+                <button
+                  type="button"
+                  className="btn-primary btn-sm sim-next-btn"
+                  onClick={() => handleAdvance(currentNode.nextNodeID)}
+                >
+                  次へ ({currentNode.nextNodeID}) <ArrowRight size={14} />
+                </button>
               ) : (
-                <div className="preview-next-row">
-                  <button
-                    type="button"
-                    className="btn-primary"
-                    onClick={() => setCurrentNodeId(currentNode.nextNodeID)}
-                  >
-                    {currentNode.nextNodeID ? (
-                      <>
-                        次へ <ArrowRight size={15} />
-                      </>
-                    ) : (
-                      '会話を終了する'
-                    )}
-                  </button>
-                </div>
+                <div className="sim-end">会話の終端です。</div>
               )}
             </div>
           )}

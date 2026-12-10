@@ -1,4 +1,5 @@
-import { Plus, Trash2, Play, X } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { Plus, Trash2, Play, X, AlertCircle } from 'lucide-react';
 import {
   BRANCH_TYPES,
   CONDITION_OPERATORS,
@@ -29,6 +30,14 @@ export function NodeInspector({
   onDelete,
   onCloseMobile,
 }: NodeInspectorProps) {
+  const [idDraft, setIdDraft] = useState(node?.nodeID ?? '');
+  const [idError, setIdError] = useState<string | null>(null);
+
+  useEffect(() => {
+    setIdDraft(node?.nodeID ?? '');
+    setIdError(null);
+  }, [node?.nodeID]);
+
   if (!node) {
     return (
       <div className="inspector-empty">
@@ -36,6 +45,31 @@ export function NodeInspector({
       </div>
     );
   }
+
+  const handleIdInputChange = (raw: string) => {
+    setIdDraft(raw);
+    const trimmed = raw.trim();
+    if (!trimmed) {
+      setIdError('ノードIDを空にすることはできません。');
+      return;
+    }
+    if (trimmed !== node.nodeID && allNodeIds.includes(trimmed)) {
+      setIdError(`「${trimmed}」はすでに別のノードで使用されているため変更できません。`);
+      return;
+    }
+    setIdError(null);
+    if (trimmed !== node.nodeID) {
+      onRenameId(node.nodeID, trimmed);
+    }
+  };
+
+  const handleIdBlur = () => {
+    const trimmed = idDraft.trim();
+    if (!trimmed || (trimmed !== node.nodeID && allNodeIds.includes(trimmed))) {
+      setIdDraft(node.nodeID);
+      setIdError(null);
+    }
+  };
 
   const updateField = <K extends keyof DialogueNode>(
     key: K,
@@ -68,6 +102,8 @@ export function NodeInspector({
     SpecialUI: '特殊UI (SpecialUI)',
     CustomUI: 'カスタムUI (CustomUI)',
   };
+
+  const otherNodeIds = allNodeIds.filter((id) => id !== node.nodeID);
 
   return (
     <div className="inspector-panel">
@@ -110,9 +146,15 @@ export function NodeInspector({
           <span>ノードID（識別用の名前）</span>
           <input
             type="text"
-            value={node.nodeID}
-            onChange={(e) => onRenameId(node.nodeID, e.target.value)}
+            value={idDraft}
+            onChange={(e) => handleIdInputChange(e.target.value)}
+            onBlur={handleIdBlur}
           />
+          {idError && (
+            <span className="field-error" role="alert">
+              <AlertCircle size={12} /> {idError}
+            </span>
+          )}
         </label>
 
         <label className="field-group">
@@ -139,7 +181,7 @@ export function NodeInspector({
           </span>
         </label>
 
-        {node.choices.length === 0 && (
+        {node.choices.length === 0 ? (
           <label className="field-group">
             <span>次の会話（選択肢がない場合）</span>
             <select
@@ -147,15 +189,22 @@ export function NodeInspector({
               onChange={(e) => updateField('nextNodeID', e.target.value)}
             >
               <option value="">（なし / 会話終了）</option>
-              {allNodeIds
-                .filter((id) => id !== node.nodeID)
-                .map((id) => (
-                  <option key={id} value={id}>
-                    {id}
-                  </option>
-                ))}
+              {otherNodeIds.map((id) => (
+                <option key={id} value={id}>
+                  {id}
+                </option>
+              ))}
             </select>
+            {otherNodeIds.length === 0 && (
+              <span className="field-hint">
+                ※他のノードがないため接続先を選べません。「会話ノードを追加」からノードを増やしてください。
+              </span>
+            )}
           </label>
+        ) : (
+          <div className="field-hint">
+            ※選択肢を追加中のため、「次の会話」は下の各選択肢の分岐先で設定します。
+          </div>
         )}
 
         <div className="choices-section">

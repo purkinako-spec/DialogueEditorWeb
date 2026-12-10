@@ -1,0 +1,16 @@
+{
+  "startNodeID": "node_1",
+  "allNodes": [
+    {
+      "graphPosition": {
+        "x": 131,
+        "y": 193
+      },
+      "nextNodeID": "",
+      "nodeID": "node_1",
+      "speakerName": "Narrator",
+      "dialogueText": "Hello! Edit this dialogue node or add new ones.",
+      "choices": []
+    }
+  ]
+}

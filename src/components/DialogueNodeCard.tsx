@@ -1,14 +1,19 @@
+import { memo } from 'react';
 import { Handle, Position, type NodeProps } from '@xyflow/react';
-import { Play } from 'lucide-react';
+import { AlertTriangle, Play } from 'lucide-react';
 import type { DialogueNode } from '../types/dialogue';
 
 export interface DialogueFlowNodeData extends Record<string, unknown> {
   dialogueNode: DialogueNode;
   isStart: boolean;
+  missingTarget?: boolean;
 }
 
-export function DialogueNodeCard({ data, selected }: NodeProps) {
-  const { dialogueNode, isStart } = data as DialogueFlowNodeData;
+export const DialogueNodeCard = memo(function DialogueNodeCard({
+  data,
+  selected,
+}: NodeProps) {
+  const { dialogueNode, isStart, missingTarget } = data as DialogueFlowNodeData;
   const hasChoices = dialogueNode.choices.length > 0;
 
   return (
@@ -25,11 +30,21 @@ export function DialogueNodeCard({ data, selected }: NodeProps) {
 
       <div className="node-header">
         <span className="node-id">{dialogueNode.nodeID}</span>
-        {isStart && (
-          <span className="start-badge" title="会話の開始地点">
-            <Play size={10} fill="currentColor" /> 開始
-          </span>
-        )}
+        <div className="node-badges">
+          {missingTarget && (
+            <span
+              className="node-warn-badge"
+              title="未接続の選択肢、または存在しないノードへの参照があります"
+            >
+              <AlertTriangle size={10} /> 未接続
+            </span>
+          )}
+          {isStart && (
+            <span className="start-badge" title="会話の開始地点">
+              <Play size={10} fill="currentColor" /> 開始
+            </span>
+          )}
+        </div>
       </div>
 
       {dialogueNode.speakerName && (
@@ -71,4 +86,4 @@ export function DialogueNodeCard({ data, selected }: NodeProps) {
       )}
     </div>
   );
-}
+});

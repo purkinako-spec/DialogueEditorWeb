@@ -9,9 +9,9 @@ import {
   CloudDownload,
   CloudUpload,
   ExternalLink,
-  Eye,
   FileJson,
   FolderGit2,
+  KeyRound,
   Play,
   RefreshCw,
   RotateCcw,
@@ -32,13 +32,13 @@ import {
 import {
   fetchGitHubConfigStatus,
   fetchGitHubFile,
-  getStoredGitHubToken,
-  setStoredGitHubToken,
   fetchRepoBranches,
   fetchRepoJsonTree,
   fetchUserRepos,
+  getStoredGitHubToken,
   parseGitHubInput,
   pushContainerToGitHub,
+  setStoredGitHubToken,
   type GitHubConfigStatus,
   type GitHubRepoSummary,
   type GitHubTreeFile,
@@ -59,7 +59,8 @@ interface GitHubSyncModalProps {
     container: DialogueContainer,
     syncInfo: GitHubSyncInfo,
   ) => void;
-  onImportOverwrite: (
+  onImportUpdateEntry: (
+    targetId: string,
     container: DialogueContainer,
     syncInfo: GitHubSyncInfo,
   ) => void;
@@ -88,32 +89,34 @@ export function GitHubSyncModal({
   onClose,
   onRecordGitHubSync,
   onImportAsNew,
-  onImportOverwrite,
+  onImportUpdateEntry,
 }: GitHubSyncModalProps) {
   const [tab, setTab] = useState<GitHubModalTab>(initialTab);
 
-  // Server token / config status
+  // Unified shared connection settings (shared across Send & Receive)
   const [tokenInput, setTokenInput] = useState(() => getStoredGitHubToken());
   const [configStatus, setConfigStatus] = useState<GitHubConfigStatus>({
-    pushEnabled: false,
-    defaultRepo: '',
+    pushEnabled: Boolean(getStoredGitHubToken()),
+    defaultRepo: 'purkinako-spec/DialogueEditorWeb',
     defaultBranch: 'main',
     defaultFolder: 'dialogueContainers',
   });
+  const [settingsOpen, setSettingsOpen] = useState(false);
   const [repos, setRepos] = useState<GitHubRepoSummary[]>([]);
   const [loadingRepos, setLoadingRepos] = useState(false);
+  const [repoSlug, setRepoSlug] = useState('purkinako-spec/DialogueEditorWeb');
+  const [branches, setBranches] = useState<string[]>(['main']);
+  const [branch, setBranch] = useState('main');
+  const [includeAllFolders, setIncludeAllFolders] = useState(false);
 
   // Send state
   const [sendEntryId, setSendEntryId] = useState<string>(
     initialTargetEntryId || activeId,
   );
-  const [sendRepoSlug, setSendRepoSlug] = useState('');
-  const [sendBranches, setSendBranches] = useState<string[]>(['main']);
-  const [sendBranch, setSendBranch] = useState('main');
   const [sendFileName, setSendFileName] = useState('');
-  const [sendPath, setSendPath] = useState('');
+  const [sendCustomPath, setSendCustomPath] = useState('');
   const [commitMessage, setCommitMessage] = useState('');
-  const [showSendAdvanced, setShowSendAdvanced] = useState(false);
+  const [showSendOptions, setShowSendOptions] = useState(false);
   const [sending, setSending] = useState(false);
   const [sendError, setSendError] = useState<string | null>(null);
   const [sendSuccess, setSendSuccess] = useState<{
@@ -122,13 +125,10 @@ export function GitHubSyncModal({
     commitUrl?: string;
   } | null>(null);
 
-  // Receive & Preview state
-  const [receiveInput, setReceiveInput] = useState('');
-  const [receiveBranches, setReceiveBranches] = useState<string[]>(['main']);
-  const [receiveBranch, setReceiveBranch] = useState('main');
-  const [receivePath, setReceivePath] = useState('');
-  const [showReceiveAdvanced, setShowReceiveAdvanced] = useState(false);
-  const [includeAllFolders, setIncludeAllFolders] = useState(false);
+  // Receive state
+  const [directInput, setDirectInput] = useState('');
+  const [showDirectInput, setShowDirectInput] = useState(false);
+  const [selectedReceivePath, setSelectedReceivePath] = useState('');
   const [treeFiles, setTreeFiles] = useState<GitHubTreeFile[]>([]);
   const [treeLoadedOnce, setTreeLoadedOnce] = useState(false);
   const [loadingTree, setLoadingTree] = useState(false);
@@ -141,7 +141,6 @@ export function GitHubSyncModal({
     branch: string;
     path: string;
     htmlUrl: string;
-    size: number;
     rawContent: string;
   } | null>(null);
   const [previewContainer, setPreviewContainer] =
@@ -149,9 +148,10 @@ export function GitHubSyncModal({
   const [previewParseError, setPreviewParseError] = useState<string | null>(
     null,
   );
-  const [previewSubTab, setPreviewSubTab] = useState<
-    'dialogue' | 'nodes' | 'raw'
-  >('dialogue');
+  const [previewSubTab, setPreviewSubTab] = useState<'dialogue' | 'raw'>(
+    'dialogue',
+  );
+  const [confirmingOverwrite, setConfirmingOverwrite] = useState(false);
   const [simNodeId, setSimNodeId] = useState<string>('');
   const [simHistory, setSimHistory] = useState<string[]>([]);
 
@@ -175,6 +175,23 @@ export function GitHubSyncModal({
     [],
   );
 
+  const handleLoadBranches = useCallback(
+    async (slugOverride?: string) => {
+      const parsed = parseGitHubInput(slugOverride ?? repoSlug);
+      if (!parsed) return;
+      try {
+        const res = await fetchRepoBranches(parsed.owner, parsed.repo);
+        setBranches(res.branches);
+        if (!res.branches.includes(branch)) {
+          setBranch(res.defaultBranch);
+        }
+      } catch {
+        // Keep current branch editable
+      }
+    },
+    [branch, repoSlug],
+  );
+
   const handleFetchAndPreview = useCallback(
     async (
       overrideOwner?: string,
@@ -190,32 +207,32 @@ export function GitHubSyncModal({
               branch: overrideBranch,
               path: overridePath,
             }
-          : parseGitHubInput(receiveInput);
+          : parseGitHubInput(directInput || `${repoSlug}/${selectedReceivePath}`);
 
       if (!parsed) {
         setReceiveError(
-          '「owner/repo」または GitHub のファイル URL を入力してください。',
+          'リポジトリ（owner/repo）または GitHub ファイル URL を指定してください。',
         );
         return;
       }
 
       const branchToUse =
-        (overrideBranch ?? parsed.branch ?? receiveBranch).trim() || 'main';
-      const pathToUse = (overridePath ?? parsed.path ?? receivePath).trim();
+        (overrideBranch ?? parsed.branch ?? branch).trim() || 'main';
+      const pathToUse = (
+        overridePath ??
+        parsed.path ??
+        selectedReceivePath
+      ).trim();
+
       if (!pathToUse) {
         setReceiveError('読み込む JSON ファイルのパスを指定してください。');
         return;
       }
 
-      if (parsed.branch && parsed.branch !== receiveBranch) {
-        setReceiveBranch(parsed.branch);
-      }
-      if (pathToUse !== receivePath) {
-        setReceivePath(pathToUse);
-      }
-
+      setSelectedReceivePath(pathToUse);
       setFetchingFile(true);
       setReceiveError(null);
+
       try {
         const file = await fetchGitHubFile(
           parsed.owner,
@@ -229,7 +246,6 @@ export function GitHubSyncModal({
           branch: branchToUse,
           path: file.path,
           htmlUrl: file.htmlUrl,
-          size: file.size,
           rawContent: file.content,
         });
 
@@ -238,6 +254,7 @@ export function GitHubSyncModal({
           setPreviewContainer(container);
           setPreviewParseError(null);
           setPreviewSubTab('dialogue');
+          setConfirmingOverwrite(false);
           resetPreviewSimulation(container);
         } catch (parseErr) {
           setPreviewContainer(null);
@@ -250,27 +267,26 @@ export function GitHubSyncModal({
         }
       } catch (err) {
         setReceiveError(
-          err instanceof Error ? err.message : 'GitHubからの受信に失敗しました。',
+          err instanceof Error
+            ? err.message
+            : 'GitHubからの受信に失敗しました。',
         );
       } finally {
         setFetchingFile(false);
       }
     },
-    [receiveBranch, receiveInput, receivePath, resetPreviewSimulation],
+    [branch, directInput, repoSlug, resetPreviewSimulation, selectedReceivePath],
   );
 
   const loadReceiveTree = useCallback(
     async (
-      inputOverride?: string,
+      slugOverride?: string,
       branchOverride?: string,
-      folderOverride?: string,
+      allFoldersOverride?: boolean,
     ) => {
-      const targetStr = (inputOverride ?? receiveInput).trim();
-      const parsed = parseGitHubInput(targetStr);
+      const parsed = parseGitHubInput(slugOverride ?? repoSlug);
       if (!parsed) {
-        setReceiveError(
-          '「owner/repo」または GitHub URL を入力してください。',
-        );
+        setReceiveError('設定から有効な「owner/repo」を指定してください。');
         return;
       }
 
@@ -278,35 +294,17 @@ export function GitHubSyncModal({
       setReceiveError(null);
       try {
         const branchInfo = await fetchRepoBranches(parsed.owner, parsed.repo);
-        setReceiveBranches(branchInfo.branches);
+        setBranches(branchInfo.branches);
         const branchToUse =
-          branchOverride ||
-          parsed.branch ||
-          branchInfo.defaultBranch ||
-          receiveBranch;
-        setReceiveBranch(branchToUse);
+          branchOverride || parsed.branch || branchInfo.defaultBranch || branch;
+        setBranch(branchToUse);
 
-        if (parsed.path && parsed.path.toLowerCase().endsWith('.json')) {
-          setReceivePath(parsed.path);
-          await handleFetchAndPreview(
-            parsed.owner,
-            parsed.repo,
-            branchToUse,
-            parsed.path,
-          );
-        }
-
-        const folderToUse =
-          folderOverride !== undefined
-            ? folderOverride
-            : includeAllFolders
-              ? ''
-              : defaultFolder;
+        const useAll = allFoldersOverride ?? includeAllFolders;
         const tree = await fetchRepoJsonTree(
           parsed.owner,
           parsed.repo,
           branchToUse,
-          folderToUse,
+          useAll ? '' : defaultFolder,
         );
         setTreeFiles(tree.files);
         setTreeLoadedOnce(true);
@@ -314,19 +312,13 @@ export function GitHubSyncModal({
         setReceiveError(
           err instanceof Error
             ? err.message
-            : 'リポジトリのファイル一覧取得に失敗しました。',
+            : 'ファイル一覧の取得に失敗しました。',
         );
       } finally {
         setLoadingTree(false);
       }
     },
-    [
-      defaultFolder,
-      handleFetchAndPreview,
-      includeAllFolders,
-      receiveBranch,
-      receiveInput,
-    ],
+    [branch, defaultFolder, includeAllFolders, repoSlug],
   );
 
   const loadConfigAndRepos = useCallback(async () => {
@@ -334,8 +326,7 @@ export function GitHubSyncModal({
       const status = await fetchGitHubConfigStatus();
       setConfigStatus(status);
       const resolvedBranch = status.defaultBranch || 'main';
-      setSendBranch((prev) => prev || resolvedBranch);
-      setReceiveBranch((prev) => prev || resolvedBranch);
+      setBranch((prev) => prev || resolvedBranch);
 
       let resolvedRepo = status.defaultRepo || '';
       if (status.pushEnabled) {
@@ -347,7 +338,7 @@ export function GitHubSyncModal({
             resolvedRepo = list[0].fullName;
           }
         } catch {
-          // Ignore repo list error
+          // Ignore repo list fetch errors
         } finally {
           setLoadingRepos(false);
         }
@@ -356,10 +347,13 @@ export function GitHubSyncModal({
       }
 
       if (resolvedRepo) {
-        setSendRepoSlug((prev) => prev || resolvedRepo);
-        setReceiveInput((prev) => prev || resolvedRepo);
+        setRepoSlug((prev) => prev || resolvedRepo);
       }
-      return { resolvedRepo, resolvedBranch, defaultFolder: status.defaultFolder || 'dialogueContainers' };
+
+      return {
+        resolvedRepo,
+        resolvedBranch,
+      };
     } catch {
       return null;
     }
@@ -374,52 +368,30 @@ export function GitHubSyncModal({
     setSendSuccess(null);
     setReceiveError(null);
     setTreeLoadedOnce(false);
+    setSettingsOpen(false);
 
     loadConfigAndRepos().then((info) => {
-      if (
-        info &&
-        initialTab === 'receive' &&
-        info.resolvedRepo
-      ) {
-        loadReceiveTree(info.resolvedRepo, info.resolvedBranch, info.defaultFolder);
+      if (info && initialTab === 'receive' && info.resolvedRepo) {
+        loadReceiveTree(info.resolvedRepo, info.resolvedBranch);
       }
     });
-  }, [
-    isOpen,
-    initialTab,
-    initialTargetEntryId,
-    activeId,
-    loadConfigAndRepos,
-  ]);
+  }, [isOpen, initialTab, initialTargetEntryId, activeId, loadConfigAndRepos]);
 
-  // Auto-load dedicated folder files when user switches to Receive tab
   useEffect(() => {
     if (!isOpen || tab !== 'receive' || treeLoadedOnce) return;
-    const repoToLoad = receiveInput || configStatus.defaultRepo || repos[0]?.fullName;
-    if (repoToLoad) {
-      loadReceiveTree(repoToLoad, receiveBranch, includeAllFolders ? '' : defaultFolder);
+    if (repoSlug.trim()) {
+      loadReceiveTree(repoSlug, branch);
     }
-  }, [
-    isOpen,
-    tab,
-    treeLoadedOnce,
-    receiveInput,
-    configStatus.defaultRepo,
-    repos,
-    receiveBranch,
-    includeAllFolders,
-    defaultFolder,
-    loadReceiveTree,
-  ]);
+  }, [isOpen, tab, treeLoadedOnce, repoSlug, branch, loadReceiveTree]);
 
   useEffect(() => {
     if (!selectedSendEntry) return;
     const sync = selectedSendEntry.githubSync;
     const trimmedName = selectedSendEntry.name.trim();
     if (sync) {
-      setSendRepoSlug(`${sync.owner}/${sync.repo}`);
-      setSendBranch(sync.branch);
-      setSendPath(sync.path);
+      setRepoSlug(`${sync.owner}/${sync.repo}`);
+      setBranch(sync.branch);
+      setSendCustomPath(sync.path);
       const fileOnly =
         sync.path.split('/').pop() ||
         (trimmedName ? `${sanitizeFileBaseName(trimmedName)}.json` : '');
@@ -427,48 +399,50 @@ export function GitHubSyncModal({
     } else if (trimmedName) {
       const fileOnly = `${sanitizeFileBaseName(trimmedName)}.json`;
       setSendFileName(fileOnly);
-      setSendPath(`${defaultFolder}/${fileOnly}`);
+      setSendCustomPath(`${defaultFolder}/${fileOnly}`);
     } else {
       setSendFileName('');
-      setSendPath('');
+      setSendCustomPath('');
     }
     setCommitMessage(
-      trimmedName ? `Update dialogue: ${trimmedName}` : 'Update dialogue container',
+      trimmedName
+        ? `Update dialogue: ${trimmedName}`
+        : 'Update dialogue container',
     );
   }, [selectedSendEntry, defaultFolder]);
+
+  const handleSaveToken = () => {
+    setStoredGitHubToken(tokenInput);
+    const hasToken = Boolean(tokenInput.trim());
+    setConfigStatus((prev) => ({ ...prev, pushEnabled: hasToken }));
+    if (hasToken) {
+      loadConfigAndRepos();
+    } else {
+      setRepos([]);
+    }
+  };
 
   const handleSimpleFileNameChange = (value: string) => {
     setSendFileName(value);
     const cleanName = ensureJsonExtension(value.replace(/\//g, '_'));
-    setSendPath(cleanName ? `${defaultFolder}/${cleanName}` : '');
-  };
-
-  const handleLoadSendBranches = async (slugOverride?: string) => {
-    const parsed = parseGitHubInput(slugOverride ?? sendRepoSlug);
-    if (!parsed) return;
-    try {
-      const res = await fetchRepoBranches(parsed.owner, parsed.repo);
-      setSendBranches(res.branches);
-      if (!res.branches.includes(sendBranch)) {
-        setSendBranch(res.defaultBranch);
-      }
-    } catch {
-      // Keep current branch input editable
-    }
+    setSendCustomPath(cleanName ? `${defaultFolder}/${cleanName}` : '');
   };
 
   const handleSendSubmit = async () => {
     if (!selectedSendEntry) return;
-    const parsed = parseGitHubInput(sendRepoSlug);
+    const parsed = parseGitHubInput(repoSlug);
     if (!parsed) {
-      setSendError('リポジトリが未設定です。詳細設定で「owner/repo」を指定してください。');
+      setSendError('「設定」から有効なリポジトリ（owner/repo）を指定してください。');
+      setSettingsOpen(true);
       return;
     }
 
-    const effectivePath = showSendAdvanced
-      ? ensureJsonExtension(sendPath)
+    const effectivePath = showSendOptions
+      ? ensureJsonExtension(sendCustomPath)
       : (() => {
-          const cleanName = ensureJsonExtension(sendFileName.replace(/\//g, '_'));
+          const cleanName = ensureJsonExtension(
+            sendFileName.replace(/\//g, '_'),
+          );
           return cleanName ? `${defaultFolder}/${cleanName}` : '';
         })();
 
@@ -488,7 +462,7 @@ export function GitHubSyncModal({
       const result = await pushContainerToGitHub({
         owner: parsed.owner,
         repo: parsed.repo,
-        branch: sendBranch.trim() || 'main',
+        branch: branch.trim() || 'main',
         path: effectivePath,
         commitMessage:
           commitMessage.trim() || `Update dialogue: ${selectedSendEntry.name}`,
@@ -507,10 +481,11 @@ export function GitHubSyncModal({
       };
       onRecordGitHubSync(selectedSendEntry.id, syncInfo);
       setSendSuccess({
-        message: `${result.path} を ${result.owner}/${result.repo} (${result.branch}) に送信しました。`,
+        message: `${result.path} を送信しました。`,
         htmlUrl: result.htmlUrl,
         commitUrl: result.commitUrl,
       });
+      setTreeLoadedOnce(false);
     } catch (err) {
       setSendError(
         err instanceof Error ? err.message : 'GitHubへの送信に失敗しました。',
@@ -553,6 +528,30 @@ export function GitHubSyncModal({
     };
   };
 
+  const matchedLocalEntry = useMemo(() => {
+    if (!fetchedMeta) return null;
+    const ownerLower = fetchedMeta.owner.toLowerCase();
+    const repoLower = fetchedMeta.repo.toLowerCase();
+    return (
+      items.find(
+        (item) =>
+          item.githubSync &&
+          item.githubSync.owner.toLowerCase() === ownerLower &&
+          item.githubSync.repo.toLowerCase() === repoLower &&
+          item.githubSync.branch === fetchedMeta.branch &&
+          item.githubSync.path === fetchedMeta.path,
+      ) ??
+      items.find(
+        (item) =>
+          item.githubSync &&
+          item.githubSync.owner.toLowerCase() === ownerLower &&
+          item.githubSync.repo.toLowerCase() === repoLower &&
+          item.githubSync.path === fetchedMeta.path,
+      ) ??
+      null
+    );
+  }, [fetchedMeta, items]);
+
   const handleImportPreviewAsNew = () => {
     if (!previewContainer || !fetchedMeta) return;
     const syncInfo = buildReceivedSyncInfo();
@@ -564,29 +563,64 @@ export function GitHubSyncModal({
     onClose();
   };
 
-  const handleImportPreviewOverwrite = () => {
-    if (!previewContainer || !fetchedMeta) return;
+  const handleImportPreviewUpdateMatched = () => {
+    if (!previewContainer || !fetchedMeta || !matchedLocalEntry) return;
     const syncInfo = buildReceivedSyncInfo();
     if (!syncInfo) return;
-    onImportOverwrite(previewContainer, syncInfo);
+    onImportUpdateEntry(matchedLocalEntry.id, previewContainer, syncInfo);
     onClose();
   };
 
+  const handleDirectFetch = () => {
+    const parsed = parseGitHubInput(directInput);
+    if (!parsed) {
+      setReceiveError('有効な GitHub URL または owner/repo/path を入力してください。');
+      return;
+    }
+    if (parsed.owner && parsed.repo) {
+      setRepoSlug(`${parsed.owner}/${parsed.repo}`);
+    }
+    if (parsed.branch) {
+      setBranch(parsed.branch);
+    }
+    handleFetchAndPreview(
+      parsed.owner,
+      parsed.repo,
+      parsed.branch || branch,
+      parsed.path || selectedReceivePath,
+    );
+  };
+
   if (!isOpen) return null;
+
+  const matchedDisplayName =
+    matchedLocalEntry?.name.trim() ||
+    fetchedMeta?.path.split('/').pop()?.replace(/\.json$/i, '') ||
+    'ローカルデータ';
+  const matchedHasLocalChanges = matchedLocalEntry
+    ? getContainerSendStatus(matchedLocalEntry) === 'modified'
+    : false;
 
   const selectedSendStatus = selectedSendEntry
     ? getContainerSendStatus(selectedSendEntry)
     : 'unsent';
 
-  const effectiveSendPath = showSendAdvanced
-    ? ensureJsonExtension(sendPath)
+  const effectiveSendPath = showSendOptions
+    ? ensureJsonExtension(sendCustomPath)
     : (() => {
         const cleanName = ensureJsonExtension(sendFileName.replace(/\//g, '_'));
         return cleanName ? `${defaultFolder}/${cleanName}` : '';
       })();
 
-  const displaySendPath =
-    effectiveSendPath || `${defaultFolder}/（ファイル名を入力）`;
+  const sendDisabledReason = !configStatus.pushEnabled
+    ? '送信できません：上部の「接続設定」から GitHub トークン (PAT) を設定してください。'
+    : !parseGitHubInput(repoSlug)
+      ? '送信できません：上部の「接続設定」で有効なリポジトリ（owner/repo）を指定してください。'
+      : !selectedSendEntry
+        ? '送信できません：送信対象の会話データがありません。'
+        : !effectiveSendPath
+          ? '送信できません：保存ファイル名を入力してください。'
+          : null;
 
   return (
     <div className="modal-backdrop" onClick={onClose}>
@@ -596,7 +630,7 @@ export function GitHubSyncModal({
       >
         <div className="modal-header">
           <h3>
-            <FolderGit2 size={16} /> GitHub 送受信・プレビュー
+            <FolderGit2 size={16} /> GitHub 連携
           </h3>
           <div className="modal-header-actions">
             <span
@@ -606,11 +640,11 @@ export function GitHubSyncModal({
             >
               {configStatus.pushEnabled ? (
                 <>
-                  <CheckCircle2 size={12} /> 送信可能（ログイン不要）
+                  <CheckCircle2 size={12} /> 送信可
                 </>
               ) : (
                 <>
-                  <Clock size={12} /> 公開受信のみ（送信未設定）
+                  <Clock size={12} /> トークン未設定
                 </>
               )}
             </span>
@@ -625,20 +659,163 @@ export function GitHubSyncModal({
           </div>
         </div>
 
+        {/* Shared Connection Bar (Unified across Send & Receive) */}
+        <div className="gh-connection-bar">
+          <div className="gh-connection-summary">
+            <span className="target-summary-label">接続先:</span>
+            <code>
+              {repoSlug || '未設定'} ({branch || 'main'}) /{' '}
+              {includeAllFolders ? '全フォルダ' : `${defaultFolder}/`}
+            </code>
+          </div>
+          <button
+            type="button"
+            className={`btn-secondary btn-sm ${settingsOpen ? 'is-active' : ''}`}
+            onClick={() => setSettingsOpen((prev) => !prev)}
+          >
+            <Settings2 size={13} /> 接続設定
+          </button>
+        </div>
+
+        {settingsOpen && (
+          <div className="gh-settings-drawer">
+            <div className="field-group">
+              <span>
+                <KeyRound size={12} style={{ verticalAlign: '-2px' }} /> GitHub
+                トークン (PAT / 送信・非公開リポジトリ用)
+              </span>
+              <div className="inline-input-row">
+                <input
+                  type="password"
+                  value={tokenInput}
+                  placeholder="ghp_... または github_pat_..."
+                  onChange={(e) => setTokenInput(e.target.value)}
+                />
+                <button
+                  type="button"
+                  className="btn-primary btn-sm"
+                  onClick={handleSaveToken}
+                >
+                  保存
+                </button>
+              </div>
+            </div>
+
+            {repos.length > 0 && (
+              <label className="field-group">
+                <span>リポジトリを選択</span>
+                <select
+                  value={
+                    repos.some((r) => r.fullName === repoSlug) ? repoSlug : ''
+                  }
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    if (!val) return;
+                    setRepoSlug(val);
+                    const found = repos.find((r) => r.fullName === val);
+                    if (found) setBranch(found.defaultBranch);
+                    handleLoadBranches(val);
+                    setTreeLoadedOnce(false);
+                  }}
+                >
+                  <option value="">
+                    {loadingRepos
+                      ? '読み込み中...'
+                      : '（リポジトリを選択してください）'}
+                  </option>
+                  {repos.map((r) => (
+                    <option key={r.fullName} value={r.fullName}>
+                      {r.fullName}
+                      {r.private ? ' [Private]' : ''}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
+
+            <div className="two-col-grid">
+              <label className="field-group">
+                <span>リポジトリ (owner/repo)</span>
+                <div className="inline-input-row">
+                  <input
+                    type="text"
+                    value={repoSlug}
+                    placeholder="purkinako-spec/DialogueEditorWeb"
+                    onChange={(e) => {
+                      setRepoSlug(e.target.value);
+                      setTreeLoadedOnce(false);
+                    }}
+                  />
+                  <button
+                    type="button"
+                    className="btn-secondary btn-sm"
+                    onClick={() => {
+                      handleLoadBranches();
+                      if (tab === 'receive') loadReceiveTree();
+                    }}
+                    disabled={!repoSlug.trim()}
+                    title="ブランチ・一覧を更新"
+                  >
+                    <RefreshCw size={13} />
+                  </button>
+                </div>
+              </label>
+
+              <label className="field-group">
+                <span>ブランチ</span>
+                <input
+                  type="text"
+                  list="github-shared-branches"
+                  value={branch}
+                  placeholder="main"
+                  onChange={(e) => {
+                    setBranch(e.target.value);
+                    setTreeLoadedOnce(false);
+                  }}
+                />
+                <datalist id="github-shared-branches">
+                  {branches.map((b) => (
+                    <option key={b} value={b} />
+                  ))}
+                </datalist>
+              </label>
+            </div>
+
+            <label className="checkbox-row">
+              <input
+                type="checkbox"
+                checked={includeAllFolders}
+                onChange={(e) => {
+                  const checked = e.target.checked;
+                  setIncludeAllFolders(checked);
+                  if (repoSlug.trim() && tab === 'receive') {
+                    loadReceiveTree(repoSlug, branch, checked);
+                  } else {
+                    setTreeLoadedOnce(false);
+                  }
+                }}
+              />
+              <span>
+                受信時に <code>{defaultFolder}/</code> 以外のフォルダも表示する
+              </span>
+            </label>
+          </div>
+        )}
+
         <div className="modal-tabs">
           <button
             type="button"
             className={`modal-tab ${tab === 'send' ? 'active' : ''}`}
             onClick={() => setTab('send')}
           >
-            <CloudUpload size={15} /> GitHubへ送信
+            <CloudUpload size={15} /> 送信 (Push)
           </button>
           <button
             type="button"
             className={`modal-tab ${tab === 'receive' ? 'active' : ''}`}
             onClick={() => setTab('receive')}
           >
-            <CloudDownload size={15} /> GitHubから受信・プレビュー
+            <CloudDownload size={15} /> 受信・プレビュー (Pull)
           </button>
         </div>
 
@@ -646,48 +823,23 @@ export function GitHubSyncModal({
           {tab === 'send' && (
             <div className="github-section">
               {!configStatus.pushEnabled && (
-                <div className="inline-alert inline-alert-warn" style={{ flexDirection: 'column', alignItems: 'stretch', gap: '8px' }}>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                    <AlertCircle size={15} />
-                    <strong>GitHub トークン（PAT）を入力してください:</strong>
-                  </div>
-                  <div style={{ display: 'flex', gap: '6px' }}>
-                    <input
-                      type="password"
-                      value={tokenInput}
-                      placeholder="ghp_... または github_pat_..."
-                      onChange={(e) => setTokenInput(e.target.value)}
-                      style={{ flex: 1 }}
-                    />
+                <div className="inline-alert inline-alert-warn">
+                  <AlertCircle size={15} />
+                  <div className="gh-token-prompt">
+                    <span>送信には GitHub トークン (PAT) が必要です。</span>
                     <button
                       type="button"
-                      className="btn-primary btn-sm"
-                      onClick={() => {
-                        setStoredGitHubToken(tokenInput);
-                        setConfigStatus((prev) => ({
-                          ...prev,
-                          pushEnabled: Boolean(tokenInput.trim()),
-                        }));
-                      }}
+                      className="btn-secondary btn-sm"
+                      onClick={() => setSettingsOpen(true)}
                     >
-                      保存
+                      接続設定を開く
                     </button>
                   </div>
                 </div>
               )}
 
-              <div className="target-summary-bar">
-                <div>
-                  <span className="target-summary-label">送信先:</span>{' '}
-                  <code>
-                    {sendRepoSlug || '（未選択）'} ({sendBranch}) /{' '}
-                    {displaySendPath}
-                  </code>
-                </div>
-              </div>
-
               <label className="field-group">
-                <span>送信するコンテナデータ</span>
+                <span>送信するコンテナ</span>
                 <div className="select-with-badge">
                   <select
                     value={selectedSendEntry?.id || ''}
@@ -697,14 +849,14 @@ export function GitHubSyncModal({
                       const st = getContainerSendStatus(item);
                       const label =
                         st === 'synced'
-                          ? '送信済み'
+                          ? '送信済'
                           : st === 'modified'
                             ? '変更あり'
                             : '未送信';
                       return (
                         <option key={item.id} value={item.id}>
                           {item.name.trim() || '（名前未入力）'}（
-                          {item.container.allNodes.length}ノード / {label}）
+                          {item.container.allNodes.length}ノード・{label}）
                         </option>
                       );
                     })}
@@ -717,7 +869,7 @@ export function GitHubSyncModal({
                     )}
                     {selectedSendStatus === 'modified' && (
                       <>
-                        <Clock size={12} /> 送信後に変更あり
+                        <Clock size={12} /> 変更あり
                       </>
                     )}
                     {selectedSendStatus === 'unsent' && '未送信'}
@@ -725,123 +877,48 @@ export function GitHubSyncModal({
                 </div>
               </label>
 
-              {!showSendAdvanced && (
+              {!showSendOptions && (
                 <label className="field-group">
-                  <span>
-                    ファイル名（なんのコンテナか入力 → <code>{defaultFolder}/</code>{' '}
-                    に保存されます）
-                  </span>
+                  <span>保存ファイル名</span>
                   <input
                     type="text"
                     value={sendFileName}
-                    placeholder="例: 第1章_導入会話.json（拡張子 .json は自動補完）"
+                    placeholder="例: 第1章_導入会話.json"
                     onChange={(e) => handleSimpleFileNameChange(e.target.value)}
                   />
+                  <span className="field-hint">
+                    保存先:{' '}
+                    <code>
+                      {effectiveSendPath || `${defaultFolder}/（ファイル名）`}
+                    </code>
+                  </span>
                 </label>
               )}
 
               <button
                 type="button"
                 className="advanced-toggle-btn"
-                onClick={() => setShowSendAdvanced((prev) => !prev)}
+                onClick={() => setShowSendOptions((prev) => !prev)}
               >
-                {showSendAdvanced ? (
+                {showSendOptions ? (
                   <ChevronDown size={14} />
                 ) : (
                   <ChevronRight size={14} />
                 )}
-                <Settings2 size={13} />
-                <span>
-                  詳細設定（リポジトリ・ブランチ・フォルダ・コミット名を変更）
-                </span>
+                <span>保存パス・コミットメッセージを直接指定</span>
               </button>
 
-              {showSendAdvanced && (
+              {showSendOptions && (
                 <div className="advanced-box">
-                  {repos.length > 0 && (
-                    <label className="field-group">
-                      <span>送信可能なリポジトリから選択</span>
-                      <select
-                        value={
-                          repos.some((r) => r.fullName === sendRepoSlug)
-                            ? sendRepoSlug
-                            : ''
-                        }
-                        onChange={(e) => {
-                          const val = e.target.value;
-                          if (!val) return;
-                          setSendRepoSlug(val);
-                          const found = repos.find((r) => r.fullName === val);
-                          if (found) {
-                            setSendBranch(found.defaultBranch);
-                          }
-                          handleLoadSendBranches(val);
-                        }}
-                      >
-                        <option value="">
-                          {loadingRepos
-                            ? '読み込み中...'
-                            : '（リポジトリを選択してください）'}
-                        </option>
-                        {repos.map((r) => (
-                          <option key={r.fullName} value={r.fullName}>
-                            {r.fullName}
-                            {r.private ? ' [Private]' : ''}
-                          </option>
-                        ))}
-                      </select>
-                    </label>
-                  )}
-
-                  <div className="two-col-grid">
-                    <label className="field-group">
-                      <span>リポジトリ (owner/repo)</span>
-                      <div className="inline-input-row">
-                        <input
-                          type="text"
-                          value={sendRepoSlug}
-                          placeholder="例: purkinako-spec/DialogueEditorWeb"
-                          onChange={(e) => setSendRepoSlug(e.target.value)}
-                        />
-                        <button
-                          type="button"
-                          className="btn-secondary btn-sm"
-                          onClick={() => handleLoadSendBranches()}
-                          title="ブランチ一覧を取得"
-                          disabled={!sendRepoSlug.trim()}
-                        >
-                          <RefreshCw size={13} />
-                        </button>
-                      </div>
-                    </label>
-
-                    <label className="field-group">
-                      <span>ブランチ</span>
-                      <input
-                        type="text"
-                        list="github-send-branches"
-                        value={sendBranch}
-                        placeholder="main"
-                        onChange={(e) => setSendBranch(e.target.value)}
-                      />
-                      <datalist id="github-send-branches">
-                        {sendBranches.map((b) => (
-                          <option key={b} value={b} />
-                        ))}
-                      </datalist>
-                    </label>
-                  </div>
-
                   <label className="field-group">
-                    <span>保存先ファイルパス (.json)</span>
+                    <span>保存先パス (.json)</span>
                     <input
                       type="text"
-                      value={sendPath}
+                      value={sendCustomPath}
                       placeholder="例: dialogueContainers/chapter1.json"
-                      onChange={(e) => setSendPath(e.target.value)}
+                      onChange={(e) => setSendCustomPath(e.target.value)}
                     />
                   </label>
-
                   <label className="field-group">
                     <span>コミットメッセージ</span>
                     <input
@@ -888,6 +965,13 @@ export function GitHubSyncModal({
                 </div>
               )}
 
+              {sendDisabledReason && !sending && (
+                <div className="inline-alert inline-alert-info">
+                  <AlertCircle size={15} />
+                  <span>{sendDisabledReason}</span>
+                </div>
+              )}
+
               <div className="modal-footer">
                 <button
                   type="button"
@@ -899,12 +983,8 @@ export function GitHubSyncModal({
                 <button
                   type="button"
                   className="btn-primary"
-                  disabled={
-                    !configStatus.pushEnabled ||
-                    sending ||
-                    !selectedSendEntry ||
-                    !effectiveSendPath
-                  }
+                  disabled={Boolean(sendDisabledReason) || sending}
+                  title={sendDisabledReason || undefined}
                   onClick={handleSendSubmit}
                 >
                   <Send size={14} />
@@ -916,38 +996,67 @@ export function GitHubSyncModal({
 
           {tab === 'receive' && (
             <div className="github-section">
-              <div className="target-summary-bar">
-                <div>
-                  <span className="target-summary-label">参照先:</span>{' '}
-                  <code>
-                    {receiveInput || '（未設定）'} ({receiveBranch}) /{' '}
-                    {includeAllFolders ? 'すべてのフォルダ' : `${defaultFolder}/`}
-                  </code>
-                </div>
-                <button
-                  type="button"
-                  className="btn-secondary btn-sm"
-                  onClick={() => loadReceiveTree()}
-                  disabled={loadingTree || !receiveInput.trim()}
-                >
-                  <RefreshCw size={13} />
-                  {loadingTree ? '更新中...' : '再読み込み'}
-                </button>
-              </div>
-
               <div className="tree-file-picker">
-                <div className="tree-file-header">
-                  {includeAllFolders
-                    ? `リポジトリ内の JSON ファイル（${treeFiles.length}件）`
-                    : `専用フォルダ（${defaultFolder}/）の会話データ（${treeFiles.length}件）`}
+                <div className="tree-file-header gh-tree-header">
+                  <span>
+                    {includeAllFolders
+                      ? `JSONファイル（${treeFiles.length}件）`
+                      : `${defaultFolder}/ の会話データ（${treeFiles.length}件）`}
+                  </span>
+                  <div className="gh-tree-actions">
+                    <button
+                      type="button"
+                      className="btn-secondary btn-sm"
+                      onClick={() => setShowDirectInput((prev) => !prev)}
+                    >
+                      URL/パス指定
+                    </button>
+                    <button
+                      type="button"
+                      className="btn-secondary btn-sm"
+                      onClick={() => loadReceiveTree()}
+                      disabled={loadingTree || !repoSlug.trim()}
+                      title={
+                        !repoSlug.trim()
+                          ? 'リポジトリ（owner/repo）が未設定のため更新できません'
+                          : 'ファイル一覧を再読み込み'
+                      }
+                    >
+                      <RefreshCw size={12} />
+                      {loadingTree ? '更新中...' : '更新'}
+                    </button>
+                  </div>
                 </div>
+
+                {showDirectInput && (
+                  <div className="gh-direct-bar">
+                    <input
+                      type="text"
+                      value={directInput}
+                      placeholder="GitHubのファイルURL または パス (例: https://github.com/.../file.json)"
+                      onChange={(e) => setDirectInput(e.target.value)}
+                    />
+                    <button
+                      type="button"
+                      className="btn-primary btn-sm"
+                      disabled={fetchingFile || !directInput.trim()}
+                      title={
+                        !directInput.trim()
+                          ? 'GitHubファイルURLまたはパスを入力してください'
+                          : undefined
+                      }
+                      onClick={handleDirectFetch}
+                    >
+                      {fetchingFile ? '受信中...' : '開く'}
+                    </button>
+                  </div>
+                )}
+
                 {treeFiles.length === 0 ? (
                   <div className="empty-folder-note">
                     {loadingTree
                       ? '読み込み中...'
-                      : includeAllFolders
-                        ? 'JSON ファイルが見つかりませんでした。'
-                        : `専用フォルダ（${defaultFolder}/）にはまだ会話データがありません。「GitHubへ送信」からデータを送るとここに表示されます。`}
+                      : 'JSON ファイルが見つかりません。接続設定やフォルダを確認してください。'}
                   </div>
                 ) : (
                   <div className="tree-file-list">
@@ -962,16 +1071,15 @@ export function GitHubSyncModal({
                           key={f.path}
                           type="button"
                           className={`tree-file-item ${
-                            receivePath === f.path ? 'active' : ''
+                            selectedReceivePath === f.path ? 'active' : ''
                           }`}
                           onClick={() => {
-                            setReceivePath(f.path);
-                            const parsed = parseGitHubInput(receiveInput);
+                            const parsed = parseGitHubInput(repoSlug);
                             if (parsed) {
                               handleFetchAndPreview(
                                 parsed.owner,
                                 parsed.repo,
-                                receiveBranch,
+                                branch,
                                 f.path,
                               );
                             }
@@ -986,138 +1094,6 @@ export function GitHubSyncModal({
                 )}
               </div>
 
-              <button
-                type="button"
-                className="advanced-toggle-btn"
-                onClick={() => setShowReceiveAdvanced((prev) => !prev)}
-              >
-                {showReceiveAdvanced ? (
-                  <ChevronDown size={14} />
-                ) : (
-                  <ChevronRight size={14} />
-                )}
-                <Settings2 size={13} />
-                <span>
-                  詳細設定（別リポジトリ・GitHub URL・全フォルダ・直接パス指定）
-                </span>
-              </button>
-
-              {showReceiveAdvanced && (
-                <div className="advanced-box">
-                  {repos.length > 0 && (
-                    <label className="field-group">
-                      <span>設定済みリポジトリから選択</span>
-                      <select
-                        value={
-                          repos.some((r) => r.fullName === receiveInput)
-                            ? receiveInput
-                            : ''
-                        }
-                        onChange={(e) => {
-                          const val = e.target.value;
-                          if (!val) return;
-                          setReceiveInput(val);
-                          loadReceiveTree(val);
-                        }}
-                      >
-                        <option value="">（リポジトリを選択）</option>
-                        {repos.map((r) => (
-                          <option key={r.fullName} value={r.fullName}>
-                            {r.fullName}
-                            {r.private ? ' [Private]' : ''}
-                          </option>
-                        ))}
-                      </select>
-                    </label>
-                  )}
-
-                  <div className="two-col-grid">
-                    <label className="field-group">
-                      <span>リポジトリ (owner/repo) または GitHub URL</span>
-                      <div className="inline-input-row">
-                        <input
-                          type="text"
-                          value={receiveInput}
-                          placeholder="owner/repo または https://github.com/.../file.json"
-                          onChange={(e) => setReceiveInput(e.target.value)}
-                        />
-                        <button
-                          type="button"
-                          className="btn-secondary btn-sm"
-                          onClick={() => loadReceiveTree()}
-                          disabled={loadingTree || !receiveInput.trim()}
-                        >
-                          <RefreshCw size={13} />
-                          一覧取得
-                        </button>
-                      </div>
-                    </label>
-
-                    <label className="field-group">
-                      <span>ブランチ</span>
-                      <input
-                        type="text"
-                        list="github-receive-branches"
-                        value={receiveBranch}
-                        placeholder="main"
-                        onChange={(e) => setReceiveBranch(e.target.value)}
-                      />
-                      <datalist id="github-receive-branches">
-                        {receiveBranches.map((b) => (
-                          <option key={b} value={b} />
-                        ))}
-                      </datalist>
-                    </label>
-                  </div>
-
-                  <label className="checkbox-row">
-                    <input
-                      type="checkbox"
-                      checked={includeAllFolders}
-                      onChange={(e) => {
-                        const checked = e.target.checked;
-                        setIncludeAllFolders(checked);
-                        if (receiveInput.trim()) {
-                          loadReceiveTree(
-                            receiveInput,
-                            receiveBranch,
-                            checked ? '' : defaultFolder,
-                          );
-                        }
-                      }}
-                    />
-                    <span>
-                      専用フォルダ（<code>{defaultFolder}/</code>）以外の全フォルダの JSON も表示する
-                    </span>
-                  </label>
-
-                  <label className="field-group">
-                    <span>ファイルパスを直接指定して受信</span>
-                    <div className="inline-input-row">
-                      <input
-                        type="text"
-                        value={receivePath}
-                        placeholder="例: dialogueContainers/chapter1.json"
-                        onChange={(e) => setReceivePath(e.target.value)}
-                      />
-                      <button
-                        type="button"
-                        className="btn-primary btn-sm"
-                        disabled={
-                          fetchingFile ||
-                          !receiveInput.trim() ||
-                          !receivePath.trim()
-                        }
-                        onClick={() => handleFetchAndPreview()}
-                      >
-                        <Eye size={14} />
-                        {fetchingFile ? '受信中...' : '受信してプレビュー'}
-                      </button>
-                    </div>
-                  </label>
-                </div>
-              )}
-
               {receiveError && (
                 <div className="inline-alert inline-alert-error" role="alert">
                   <AlertCircle size={15} />
@@ -1129,15 +1105,11 @@ export function GitHubSyncModal({
                 <div className="preview-panel">
                   <div className="preview-header">
                     <div className="preview-meta">
-                      <strong>
-                        {fetchedMeta.owner}/{fetchedMeta.repo} (
-                        {fetchedMeta.branch})
-                      </strong>
                       <code>{fetchedMeta.path}</code>
                       {previewContainer && (
                         <span className="preview-stats">
-                          ノード数: {previewContainer.allNodes.length} ・ 開始:{' '}
-                          {previewContainer.startNodeID || '(未設定)'}
+                          {previewContainer.allNodes.length}ノード ・ 開始:{' '}
+                          {previewContainer.startNodeID || '未設定'}
                         </span>
                       )}
                     </div>
@@ -1162,26 +1134,15 @@ export function GitHubSyncModal({
 
                   <div className="preview-subtabs">
                     {previewContainer && (
-                      <>
-                        <button
-                          type="button"
-                          className={`preview-subtab ${
-                            previewSubTab === 'dialogue' ? 'active' : ''
-                          }`}
-                          onClick={() => setPreviewSubTab('dialogue')}
-                        >
-                          <Play size={13} /> 会話プレビュー
-                        </button>
-                        <button
-                          type="button"
-                          className={`preview-subtab ${
-                            previewSubTab === 'nodes' ? 'active' : ''
-                          }`}
-                          onClick={() => setPreviewSubTab('nodes')}
-                        >
-                          ノード一覧 ({previewContainer.allNodes.length})
-                        </button>
-                      </>
+                      <button
+                        type="button"
+                        className={`preview-subtab ${
+                          previewSubTab === 'dialogue' ? 'active' : ''
+                        }`}
+                        onClick={() => setPreviewSubTab('dialogue')}
+                      >
+                        <Play size={13} /> 会話プレビュー
+                      </button>
                     )}
                     <button
                       type="button"
@@ -1197,27 +1158,21 @@ export function GitHubSyncModal({
                   {previewSubTab === 'dialogue' && previewContainer && (
                     <div className="dialogue-sim-box">
                       <div className="sim-toolbar">
-                        <div className="sim-breadcrumb">
-                          履歴: {simHistory.join(' → ') || 'なし'}
-                        </div>
+                        <select
+                          value={simNodeId}
+                          onChange={(e) => {
+                            setSimNodeId(e.target.value);
+                            setSimHistory((prev) => [...prev, e.target.value]);
+                          }}
+                        >
+                          {previewContainer.allNodes.map((n) => (
+                            <option key={n.nodeID} value={n.nodeID}>
+                              {n.nodeID}
+                              {n.speakerName ? ` (${n.speakerName})` : ''}
+                            </option>
+                          ))}
+                        </select>
                         <div className="sim-controls">
-                          <select
-                            value={simNodeId}
-                            onChange={(e) => {
-                              setSimNodeId(e.target.value);
-                              setSimHistory((prev) => [
-                                ...prev,
-                                e.target.value,
-                              ]);
-                            }}
-                          >
-                            {previewContainer.allNodes.map((n) => (
-                              <option key={n.nodeID} value={n.nodeID}>
-                                {n.nodeID}
-                                {n.speakerName ? ` (${n.speakerName})` : ''}
-                              </option>
-                            ))}
-                          </select>
                           <button
                             type="button"
                             className="btn-secondary btn-sm"
@@ -1232,7 +1187,6 @@ export function GitHubSyncModal({
                             onClick={() =>
                               resetPreviewSimulation(previewContainer)
                             }
-                            title="開始ノードからやり直す"
                           >
                             <RotateCcw size={13} /> 最初から
                           </button>
@@ -1260,11 +1214,16 @@ export function GitHubSyncModal({
                           {currentSimNode.choices.length > 0 ? (
                             <div className="sim-choices">
                               {currentSimNode.choices.map((ch, idx) => (
-                                <button
+                                  <button
                                   key={idx}
                                   type="button"
                                   className="sim-choice-btn"
                                   disabled={!ch.targetNodeID}
+                                  title={
+                                    !ch.targetNodeID
+                                      ? '分岐先ノードが未設定のため進めません'
+                                      : undefined
+                                  }
                                   onClick={() =>
                                     handleAdvanceSimulation(ch.targetNodeID)
                                   }
@@ -1311,34 +1270,6 @@ export function GitHubSyncModal({
                     </div>
                   )}
 
-                  {previewSubTab === 'nodes' && previewContainer && (
-                    <div className="preview-nodes-list">
-                      {previewContainer.allNodes.map((n) => (
-                        <div key={n.nodeID} className="preview-node-row">
-                          <div className="preview-node-top">
-                            <code>{n.nodeID}</code>
-                            {n.nodeID === previewContainer.startNodeID && (
-                              <span className="start-badge">開始</span>
-                            )}
-                            {n.speakerName && (
-                              <strong>{n.speakerName}</strong>
-                            )}
-                          </div>
-                          <div className="preview-node-text">
-                            {n.dialogueText || '（セリフ未入力）'}
-                          </div>
-                          <div className="preview-node-links">
-                            {n.choices.length > 0
-                              ? `選択肢 ${n.choices.length}件 → ${n.choices
-                                  .map((c) => c.targetNodeID || '未設定')
-                                  .join(', ')}`
-                              : `次の会話 → ${n.nextNodeID || '終了'}`}
-                          </div>
-                        </div>
-                      ))}
-                    </div>
-                  )}
-
                   {previewSubTab === 'raw' && (
                     <pre className="preview-raw-json">
                       <code>{fetchedMeta.rawContent}</code>
@@ -1346,21 +1277,87 @@ export function GitHubSyncModal({
                   )}
 
                   {previewContainer && (
-                    <div className="modal-footer preview-import-actions">
-                      <button
-                        type="button"
-                        className="btn-secondary"
-                        onClick={handleImportPreviewOverwrite}
-                      >
-                        編集中コンテナに上書き
-                      </button>
-                      <button
-                        type="button"
-                        className="btn-primary"
-                        onClick={handleImportPreviewAsNew}
-                      >
-                        新しいコンテナとして一覧に追加
-                      </button>
+                    <div className="preview-import-box">
+                      {matchedLocalEntry ? (
+                        <>
+                          <div className="preview-import-hint">
+                            同じパスのローカルデータ「{matchedDisplayName}」が見つかりました
+                            <span>
+                              パス <code>{fetchedMeta.path}</code> と一致するデータ（
+                              {matchedLocalEntry.container.allNodes.length}
+                              ノード）を最新の内容に更新できます。
+                              {matchedHasLocalChanges && (
+                                <strong style={{ color: 'var(--danger)' }}>
+                                  {' '}
+                                  ※ローカルに未送信の変更があります。
+                                </strong>
+                              )}
+                            </span>
+                          </div>
+                          <div className="modal-footer preview-import-actions">
+                            <button
+                              type="button"
+                              className="btn-secondary"
+                              onClick={handleImportPreviewAsNew}
+                            >
+                              別データとして新規追加
+                            </button>
+                            {matchedHasLocalChanges && !confirmingOverwrite ? (
+                              <button
+                                type="button"
+                                className="btn-primary"
+                                onClick={() => setConfirmingOverwrite(true)}
+                              >
+                                「{matchedDisplayName}」を最新に更新
+                              </button>
+                            ) : matchedHasLocalChanges && confirmingOverwrite ? (
+                              <div className="data-confirm-actions">
+                                <button
+                                  type="button"
+                                  className="btn-secondary btn-sm"
+                                  onClick={() => setConfirmingOverwrite(false)}
+                                >
+                                  キャンセル
+                                </button>
+                                <button
+                                  type="button"
+                                  className="btn-danger"
+                                  onClick={handleImportPreviewUpdateMatched}
+                                >
+                                  未送信の変更を上書きして更新
+                                </button>
+                              </div>
+                            ) : (
+                              <button
+                                type="button"
+                                className="btn-primary"
+                                onClick={handleImportPreviewUpdateMatched}
+                              >
+                                「{matchedDisplayName}」を最新に更新
+                              </button>
+                            )}
+                          </div>
+                        </>
+                      ) : (
+                        <>
+                          <div className="preview-import-hint">
+                            ローカルへの取り込み
+                            <span>
+                              このパス（<code>{fetchedMeta.path}</code>
+                              ）のデータはまだローカルにないため、新しく追加されます。
+                            </span>
+                          </div>
+                          <div className="modal-footer preview-import-actions">
+                            <button
+                              type="button"
+                              className="btn-primary"
+                              onClick={handleImportPreviewAsNew}
+                            >
+                              ローカルに新規追加
+                            </button>
+                          </div>
+                        </>
+                      )}
                     </div>
                   )}
                 </div>

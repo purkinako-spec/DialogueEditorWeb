@@ -4,9 +4,12 @@ import {
   Background,
   Controls,
   MiniMap,
+  Panel,
+  useNodesState,
   type Connection,
   type Edge,
   type Node,
+  type OnNodeDrag,
   type OnNodesChange,
   type OnEdgesChange,
   MarkerType,
@@ -14,20 +17,17 @@ import {
 import '@xyflow/react/dist/style.css';
 import {
   Plus,
-  Download,
-  Upload,
-  Copy,
-  Check,
-  RotateCcw,
   SlidersHorizontal,
   Moon,
   Sun,
-  FolderOpen,
-  ClipboardPaste,
+  HardDrive,
   CloudUpload,
   CloudDownload,
   CheckCircle2,
   Clock,
+  Play,
+  HelpCircle,
+  LayoutGrid,
 } from 'lucide-react';
 
 import {
@@ -39,12 +39,9 @@ import {
 } from './types/dialogue';
 import {
   createLibraryEntry,
-  downloadContainerJson,
   getContainerSendStatus,
   loadLibraryFromLocalStorage,
-  parseDialogueContainerJson,
   saveLibraryToLocalStorage,
-  serializeDialogueContainer,
   type ContainerLibrary,
   type GitHubSyncInfo,
 } from './utils/jsonIO';
@@ -53,21 +50,73 @@ import {
   type DialogueFlowNodeData,
 } from './components/DialogueNodeCard';
 import { NodeInspector } from './components/NodeInspector';
-import { ContainerManagerModal } from './components/ContainerManagerModal';
-import { PasteJsonModal } from './components/PasteJsonModal';
+import {
+  LocalDataModal,
+  type LocalDataTab,
+} from './components/LocalDataModal';
 import {
   GitHubSyncModal,
   type GitHubModalTab,
 } from './components/GitHubSyncModal';
+import { PreviewModal } from './components/PreviewModal';
+import { HelpModal } from './components/HelpModal';
 import './App.css';
 
 const nodeTypes = {
   dialogueNode: DialogueNodeCard,
 };
 
+function buildFlowNodes(
+  container: DialogueContainer,
+  selectedNodeId: string | null,
+  prevNodes?: Node<DialogueFlowNodeData>[],
+): Node<DialogueFlowNodeData>[] {
+  const prevById = prevNodes
+    ? new Map(prevNodes.map((n) => [n.id, n]))
+    : null;
+  const nodeIds = new Set(container.allNodes.map((n) => n.nodeID));
+
+  return container.allNodes.map((dn) => {
+    const existing = prevById?.get(dn.nodeID);
+    const isStart = dn.nodeID === container.startNodeID;
+    const isSelected = dn.nodeID === selectedNodeId;
+    const missingTarget =
+      (dn.choices.length === 0 &&
+        Boolean(dn.nextNodeID) &&
+        !nodeIds.has(dn.nextNodeID)) ||
+      dn.choices.some((c) => !c.targetNodeID || !nodeIds.has(c.targetNodeID));
+
+    if (
+      existing &&
+      existing.data.dialogueNode === dn &&
+      existing.data.isStart === isStart &&
+      Boolean(existing.data.missingTarget) === missingTarget &&
+      Boolean(existing.selected) === isSelected &&
+      (existing.dragging ||
+        (existing.position.x === dn.graphPosition.x &&
+          existing.position.y === dn.graphPosition.y))
+    ) {
+      return existing;
+    }
+
+    return {
+      ...existing,
+      id: dn.nodeID,
+      type: 'dialogueNode',
+      position: existing?.dragging ? existing.position : dn.graphPosition,
+      selected: isSelected,
+      data: {
+        dialogueNode: dn,
+        isStart,
+        missingTarget,
+      },
+    };
+  });
+}
+
 export function App() {
   const [library, setLibrary] = useState<ContainerLibrary>(() =>
-    loadLibraryFromLocalStorage()
+    loadLibraryFromLocalStorage(),
   );
 
   const activeEntry =
@@ -79,7 +128,7 @@ export function App() {
     (
       updater:
         | DialogueContainer
-        | ((prev: DialogueContainer) => DialogueContainer)
+        | ((prev: DialogueContainer) => DialogueContainer),
     ) => {
       setLibrary((prevLib) => {
         const currentEntry =
@@ -98,31 +147,36 @@ export function App() {
                   updatedAt: new Date().toISOString(),
                   container: nextContainer,
                 }
-              : item
+              : item,
           ),
         };
       });
     },
-    []
+    [],
   );
 
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(
-    () => container.startNodeID || container.allNodes[0]?.nodeID || null
+    () => container.startNodeID || container.allNodes[0]?.nodeID || null,
   );
+  const [nodes, setNodes, handleFlowNodesChange] = useNodesState<
+    Node<DialogueFlowNodeData>
+  >(buildFlowNodes(container, selectedNodeId));
+  const isDraggingRef = useRef(false);
+
   const [mobileInspectorOpen, setMobileInspectorOpen] = useState(false);
-  const [managerOpen, setManagerOpen] = useState(false);
-  const [pasteOpen, setPasteOpen] = useState(false);
+  const [localDataOpen, setLocalDataOpen] = useState(false);
+  const [localDataTab, setLocalDataTab] = useState<LocalDataTab>('list');
   const [githubModalOpen, setGithubModalOpen] = useState(false);
   const [githubModalTab, setGithubModalTab] = useState<GitHubModalTab>('send');
   const [githubTargetEntryId, setGithubTargetEntryId] = useState<string | null>(
-    null
+    null,
   );
-  const [copied, setCopied] = useState(false);
+  const [previewOpen, setPreviewOpen] = useState(false);
+  const [helpOpen, setHelpOpen] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [darkMode, setDarkMode] = useState<boolean>(() => {
     return localStorage.getItem('dialogue_editor_theme') === 'dark';
   });
-  const fileInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     localStorage.setItem('dialogue_editor_theme', darkMode ? 'dark' : 'light');
@@ -132,18 +186,10 @@ export function App() {
     saveLibraryToLocalStorage(library);
   }, [library]);
 
-  const flowNodes: Node<DialogueFlowNodeData>[] = useMemo(() => {
-    return container.allNodes.map((dn) => ({
-      id: dn.nodeID,
-      type: 'dialogueNode',
-      position: dn.graphPosition,
-      selected: dn.nodeID === selectedNodeId,
-      data: {
-        dialogueNode: dn,
-        isStart: dn.nodeID === container.startNodeID,
-      },
-    }));
-  }, [container.allNodes, container.startNodeID, selectedNodeId]);
+  useEffect(() => {
+    if (isDraggingRef.current) return;
+    setNodes((prev) => buildFlowNodes(container, selectedNodeId, prev));
+  }, [container, selectedNodeId]);
 
   const flowEdges: Edge[] = useMemo(() => {
     const edges: Edge[] = [];
@@ -178,84 +224,133 @@ export function App() {
     return edges;
   }, [container.allNodes]);
 
-  const onNodesChange: OnNodesChange<Node<DialogueFlowNodeData>> = useCallback((changes) => {
-    const changeList = Array.from(changes);
-    setContainer((prev) => {
-      let changed = false;
-      const nextNodes = prev.allNodes.map((dn) => {
-        const posChange = changeList.find(
-          (c) => c.type === 'position' && c.id === dn.nodeID && c.position
-        );
-        if (posChange && posChange.type === 'position' && posChange.position) {
-          changed = true;
-          return {
-            ...dn,
-            graphPosition: {
-              x: Math.round(posChange.position.x),
-              y: Math.round(posChange.position.y),
-            },
-          };
+  const onNodesChange: OnNodesChange<Node<DialogueFlowNodeData>> = useCallback(
+    (changes) => {
+      handleFlowNodesChange(changes);
+
+      for (const c of changes) {
+        if (c.type === 'select' && c.selected) {
+          setSelectedNodeId(c.id);
         }
-        return dn;
-      });
-      return changed ? { ...prev, allNodes: nextNodes } : prev;
-    });
-
-    for (const c of changes) {
-      if (c.type === 'select' && c.selected) {
-        setSelectedNodeId(c.id);
       }
-    }
-  }, []);
 
-  const onEdgesChange: OnEdgesChange<Edge> = useCallback((changes) => {
-    const removals = Array.from(changes).filter((c) => c.type === 'remove');
-    if (removals.length === 0) return;
-
-    setContainer((prev) => {
-      const nextNodes = prev.allNodes.map((dn) => ({
-        ...dn,
-        choices: dn.choices.map((ch) => ({ ...ch })),
-      }));
-
-      for (const rem of removals) {
-        const [sourceId, handleId] = rem.id.split('__');
-        const src = nextNodes.find((n) => n.nodeID === sourceId);
-        if (!src) continue;
-        if (handleId === 'next') {
-          src.nextNodeID = '';
-        } else if (handleId?.startsWith('choice-')) {
-          const idx = Number(handleId.replace('choice-', ''));
-          if (!Number.isNaN(idx) && src.choices[idx]) {
-            src.choices[idx].targetNodeID = '';
+      if (!isDraggingRef.current) {
+        const committedPositions = new Map<string, { x: number; y: number }>();
+        for (const c of changes) {
+          if (c.type === 'position' && c.dragging === false && c.position) {
+            committedPositions.set(c.id, {
+              x: Math.round(c.position.x),
+              y: Math.round(c.position.y),
+            });
           }
         }
+        if (committedPositions.size > 0) {
+          setContainer((prev) => ({
+            ...prev,
+            allNodes: prev.allNodes.map((dn) => {
+              const pos = committedPositions.get(dn.nodeID);
+              return pos ? { ...dn, graphPosition: pos } : dn;
+            }),
+          }));
+        }
       }
+    },
+    [handleFlowNodesChange, setContainer],
+  );
 
-      return { ...prev, allNodes: nextNodes };
-    });
-  }, []);
+  const onNodeDragStart: OnNodeDrag<Node<DialogueFlowNodeData>> = useCallback(
+    () => {
+      isDraggingRef.current = true;
+    },
+    [],
+  );
 
-  const onConnect = useCallback((connection: Connection) => {
-    if (!connection.source || !connection.target) return;
-    setContainer((prev) => {
-      const nextNodes = prev.allNodes.map((dn) => {
-        if (dn.nodeID !== connection.source) return dn;
-        if (connection.sourceHandle === 'next' || !connection.sourceHandle) {
-          return { ...dn, nextNodeID: connection.target! };
-        }
-        if (connection.sourceHandle.startsWith('choice-')) {
-          const idx = Number(connection.sourceHandle.replace('choice-', ''));
-          const nextChoices = dn.choices.map((c, i) =>
-            i === idx ? { ...c, targetNodeID: connection.target! } : c
-          );
-          return { ...dn, choices: nextChoices };
-        }
-        return dn;
+  const onNodeDragStop: OnNodeDrag<Node<DialogueFlowNodeData>> = useCallback(
+    (_event, node, draggedNodes) => {
+      isDraggingRef.current = false;
+      const moved =
+        draggedNodes && draggedNodes.length > 0 ? draggedNodes : [node];
+      const movedPositions = new Map(
+        moved.map((n) => [
+          n.id,
+          { x: Math.round(n.position.x), y: Math.round(n.position.y) },
+        ]),
+      );
+
+      setContainer((prev) => {
+        let changed = false;
+        const nextNodes = prev.allNodes.map((dn) => {
+          const nextPos = movedPositions.get(dn.nodeID);
+          if (
+            nextPos &&
+            (nextPos.x !== dn.graphPosition.x ||
+              nextPos.y !== dn.graphPosition.y)
+          ) {
+            changed = true;
+            return { ...dn, graphPosition: nextPos };
+          }
+          return dn;
+        });
+        return changed ? { ...prev, allNodes: nextNodes } : prev;
       });
-      return { ...prev, allNodes: nextNodes };
-    });
-  }, []);
+    },
+    [setContainer],
+  );
+
+  const onEdgesChange: OnEdgesChange<Edge> = useCallback(
+    (changes) => {
+      const removals = Array.from(changes).filter((c) => c.type === 'remove');
+      if (removals.length === 0) return;
+
+      setContainer((prev) => {
+        const nextNodes = prev.allNodes.map((dn) => ({
+          ...dn,
+          choices: dn.choices.map((ch) => ({ ...ch })),
+        }));
+
+        for (const rem of removals) {
+          const [sourceId, handleId] = rem.id.split('__');
+          const src = nextNodes.find((n) => n.nodeID === sourceId);
+          if (!src) continue;
+          if (handleId === 'next') {
+            src.nextNodeID = '';
+          } else if (handleId?.startsWith('choice-')) {
+            const idx = Number(handleId.replace('choice-', ''));
+            if (!Number.isNaN(idx) && src.choices[idx]) {
+              src.choices[idx].targetNodeID = '';
+            }
+          }
+        }
+
+        return { ...prev, allNodes: nextNodes };
+      });
+    },
+    [setContainer],
+  );
+
+  const onConnect = useCallback(
+    (connection: Connection) => {
+      if (!connection.source || !connection.target) return;
+      setContainer((prev) => {
+        const nextNodes = prev.allNodes.map((dn) => {
+          if (dn.nodeID !== connection.source) return dn;
+          if (connection.sourceHandle === 'next' || !connection.sourceHandle) {
+            return { ...dn, nextNodeID: connection.target! };
+          }
+          if (connection.sourceHandle.startsWith('choice-')) {
+            const idx = Number(connection.sourceHandle.replace('choice-', ''));
+            const nextChoices = dn.choices.map((c, i) =>
+              i === idx ? { ...c, targetNodeID: connection.target! } : c,
+            );
+            return { ...dn, choices: nextChoices };
+          }
+          return dn;
+        });
+        return { ...prev, allNodes: nextNodes };
+      });
+    },
+    [setContainer],
+  );
 
   const handleAddNode = () => {
     setContainer((prev) => {
@@ -275,11 +370,76 @@ export function App() {
     });
   };
 
+  const handleAutoLayout = () => {
+    setContainer((prev) => {
+      if (prev.allNodes.length <= 1) return prev;
+      const nodeMap = new Map(prev.allNodes.map((n) => [n.nodeID, n]));
+      const levelById = new Map<string, number>();
+      const queue: Array<{ id: string; level: number }> = [];
+
+      const startId =
+        prev.startNodeID && nodeMap.has(prev.startNodeID)
+          ? prev.startNodeID
+          : prev.allNodes[0]?.nodeID;
+
+      const enqueue = (id: string, level: number) => {
+        if (!nodeMap.has(id) || levelById.has(id)) return;
+        levelById.set(id, level);
+        queue.push({ id, level });
+      };
+
+      if (startId) enqueue(startId, 0);
+
+      let head = 0;
+      const drainQueue = () => {
+        while (head < queue.length) {
+          const current = queue[head++];
+          const node = nodeMap.get(current.id);
+          if (!node) continue;
+          if (node.choices.length === 0) {
+            if (node.nextNodeID) enqueue(node.nextNodeID, current.level + 1);
+          } else {
+            for (const ch of node.choices) {
+              if (ch.targetNodeID) enqueue(ch.targetNodeID, current.level + 1);
+            }
+          }
+        }
+      };
+
+      drainQueue();
+
+      for (const dn of prev.allNodes) {
+        if (!levelById.has(dn.nodeID)) {
+          const maxExistingLevel =
+            levelById.size > 0 ? Math.max(...levelById.values()) + 1 : 0;
+          enqueue(dn.nodeID, maxExistingLevel);
+          drainQueue();
+        }
+      }
+
+      const rowCountByLevel = new Map<number, number>();
+      const nextNodes = prev.allNodes.map((dn) => {
+        const col = levelById.get(dn.nodeID) ?? 0;
+        const row = rowCountByLevel.get(col) ?? 0;
+        rowCountByLevel.set(col, row + 1);
+        return {
+          ...dn,
+          graphPosition: {
+            x: 80 + col * 320,
+            y: 80 + row * 210,
+          },
+        };
+      });
+
+      return { ...prev, allNodes: nextNodes };
+    });
+  };
+
   const handleUpdateNode = (updated: DialogueNode) => {
     setContainer((prev) => ({
       ...prev,
       allNodes: prev.allNodes.map((n) =>
-        n.nodeID === updated.nodeID ? updated : n
+        n.nodeID === updated.nodeID ? updated : n,
       ),
     }));
   };
@@ -324,7 +484,7 @@ export function App() {
         }));
       const nextStart =
         prev.startNodeID === nodeId
-          ? remaining[0]?.nodeID ?? ''
+          ? (remaining[0]?.nodeID ?? '')
           : prev.startNodeID;
       return {
         startNodeID: nextStart,
@@ -337,51 +497,31 @@ export function App() {
     }
   };
 
-  const handleImportFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    try {
-      const text = await file.text();
-      const parsed = parseDialogueContainerJson(text);
-      setContainer(parsed);
-      setSelectedNodeId(
-        parsed.startNodeID || parsed.allNodes[0]?.nodeID || null
-      );
-      setErrorMsg(null);
-    } catch (err) {
-      setErrorMsg(
-        err instanceof Error ? err.message : 'Failed to parse JSON file.'
-      );
-    } finally {
-      e.target.value = '';
-    }
+  const handleImportOverwrite = (parsed: DialogueContainer) => {
+    setContainer(parsed);
+    setSelectedNodeId(
+      parsed.startNodeID || parsed.allNodes[0]?.nodeID || null,
+    );
+    setErrorMsg(null);
   };
 
-  const handleCopyJson = async () => {
-    try {
-      await navigator.clipboard.writeText(
-        serializeDialogueContainer(container)
-      );
-      setCopied(true);
-      setTimeout(() => setCopied(false), 1800);
-    } catch {
-      setErrorMsg('Clipboard copy failed.');
-    }
+  const handleImportAsNew = (name: string, parsed: DialogueContainer) => {
+    const entry = createLibraryEntry(name, parsed);
+    setLibrary((prev) => ({
+      activeId: entry.id,
+      items: [entry, ...prev.items],
+    }));
+    setSelectedNodeId(
+      parsed.startNodeID || parsed.allNodes[0]?.nodeID || null,
+    );
+    setMobileInspectorOpen(false);
+    setErrorMsg(null);
   };
 
-  const handleImportText = (text: string) => {
-    try {
-      const parsed = parseDialogueContainerJson(text);
-      setContainer(parsed);
-      setSelectedNodeId(
-        parsed.startNodeID || parsed.allNodes[0]?.nodeID || null
-      );
-      setErrorMsg(null);
-    } catch (err) {
-      setErrorMsg(
-        err instanceof Error ? err.message : 'JSONの読み込みに失敗しました。'
-      );
-    }
+  const handleResetContainer = () => {
+    const fresh = createInitialContainer();
+    setContainer(fresh);
+    setSelectedNodeId(fresh.startNodeID);
   };
 
   const handleSelectContainer = (id: string) => {
@@ -391,7 +531,7 @@ export function App() {
     setSelectedNodeId(
       target.container.startNodeID ||
         target.container.allNodes[0]?.nodeID ||
-        null
+        null,
     );
     setMobileInspectorOpen(false);
   };
@@ -406,7 +546,7 @@ export function App() {
       items: [entry, ...prev.items],
     }));
     setSelectedNodeId(fresh.startNodeID);
-    setManagerOpen(false);
+    setLocalDataOpen(false);
   };
 
   const handleRenameContainer = (id: string, newName: string) => {
@@ -419,7 +559,9 @@ export function App() {
   const handleDuplicateContainer = (id: string) => {
     const src = library.items.find((i) => i.id === id);
     if (!src) return;
-    const cloned = JSON.parse(JSON.stringify(src.container)) as DialogueContainer;
+    const cloned = JSON.parse(
+      JSON.stringify(src.container),
+    ) as DialogueContainer;
     const dupName = src.name.trim() ? `${src.name.trim()} (コピー)` : '';
     const entry = createLibraryEntry(dupName, cloned);
     setLibrary((prev) => ({
@@ -444,11 +586,11 @@ export function App() {
       setLibrary((prev) => ({
         ...prev,
         items: prev.items.map((item) =>
-          item.id === entryId ? { ...item, githubSync: syncInfo } : item
+          item.id === entryId ? { ...item, githubSync: syncInfo } : item,
         ),
       }));
     },
-    []
+    [],
   );
 
   const handleImportFromGitHubAsNew = useCallback(
@@ -462,53 +604,50 @@ export function App() {
         items: [entry, ...prev.items],
       }));
       setSelectedNodeId(
-        imported.startNodeID || imported.allNodes[0]?.nodeID || null
+        imported.startNodeID || imported.allNodes[0]?.nodeID || null,
       );
       setMobileInspectorOpen(false);
       setErrorMsg(null);
     },
-    []
+    [],
   );
 
-  const handleImportFromGitHubOverwrite = useCallback(
-    (imported: DialogueContainer, syncInfo: GitHubSyncInfo) => {
-      setLibrary((prev) => {
-        const currentEntry =
-          prev.items.find((i) => i.id === prev.activeId) ?? prev.items[0];
-        return {
-          ...prev,
-          items: prev.items.map((item) =>
-            item.id === currentEntry.id
-              ? {
-                  ...item,
-                  updatedAt: new Date().toISOString(),
-                  container: imported,
-                  githubSync: syncInfo,
-                }
-              : item
-          ),
-        };
-      });
+  const handleImportFromGitHubUpdateEntry = useCallback(
+    (
+      targetId: string,
+      imported: DialogueContainer,
+      syncInfo: GitHubSyncInfo,
+    ) => {
+      const fallbackName =
+        syncInfo.path.split('/').pop()?.replace(/\.json$/i, '') || 'GitHub会話';
+      setLibrary((prev) => ({
+        ...prev,
+        activeId: targetId,
+        items: prev.items.map((item) =>
+          item.id === targetId
+            ? {
+                ...item,
+                name: item.name.trim() ? item.name : fallbackName,
+                updatedAt: new Date().toISOString(),
+                container: imported,
+                githubSync: syncInfo,
+              }
+            : item,
+        ),
+      }));
       setSelectedNodeId(
-        imported.startNodeID || imported.allNodes[0]?.nodeID || null
+        imported.startNodeID || imported.allNodes[0]?.nodeID || null,
       );
       setMobileInspectorOpen(false);
       setErrorMsg(null);
     },
-    []
+    [],
   );
 
   const openGitHubModal = (tab: GitHubModalTab, entryId?: string) => {
     setGithubModalTab(tab);
     setGithubTargetEntryId(entryId ?? activeEntry.id);
     setGithubModalOpen(true);
-  };
-
-  const handleReset = () => {
-    if (!window.confirm('現在の会話データをリセットして、初期状態に戻しますか？')) return;
-    const fresh = createInitialContainer();
-    setContainer(fresh);
-    setSelectedNodeId(fresh.startNodeID);
   };
 
   const selectedNode =
@@ -523,16 +662,22 @@ export function App() {
           <button
             type="button"
             className="btn-secondary btn-sm"
-            onClick={() => setManagerOpen(true)}
-            title="保存済みの会話コンテナを切り替え・整理・送信状況を確認"
+            onClick={() => {
+              setLocalDataTab('list');
+              setLocalDataOpen(true);
+            }}
+            title="このブラウザに保存されたローカルデータの切り替え・JSON入出力・リセット"
           >
-            <FolderOpen size={15} /> <span>一覧 ({library.items.length})</span>
+            <HardDrive size={15} />{' '}
+            <span>ローカルデータ ({library.items.length})</span>
           </button>
           <input
             type="text"
             className={`toolbar-name-input ${!activeEntry.name.trim() ? 'is-empty' : ''}`}
             value={activeEntry.name}
-            onChange={(e) => handleRenameContainer(activeEntry.id, e.target.value)}
+            onChange={(e) =>
+              handleRenameContainer(activeEntry.id, e.target.value)
+            }
             placeholder="なんのコンテナか入力..."
             aria-label="コンテナ名"
             title="この会話コンテナの名前（なんの会話か入力してください）"
@@ -570,6 +715,20 @@ export function App() {
           <button
             type="button"
             className="btn-secondary"
+            disabled={container.allNodes.length === 0}
+            title={
+              container.allNodes.length === 0
+                ? 'ノードが0件のため再生できません'
+                : '現在の会話を開始地点からテスト再生'
+            }
+            onClick={() => setPreviewOpen(true)}
+          >
+            <Play size={16} /> <span>テスト再生</span>
+          </button>
+
+          <button
+            type="button"
+            className="btn-secondary"
             onClick={() => openGitHubModal('send', activeEntry.id)}
             title="コンテナデータをGitHubへ送信"
           >
@@ -588,68 +747,24 @@ export function App() {
           <button
             type="button"
             className="btn-secondary"
-            onClick={() => fileInputRef.current?.click()}
-            title="既存のJSONファイルを読み込む"
+            onClick={() => setHelpOpen(true)}
+            title="使い方ヘルプを開く"
           >
-            <Upload size={16} /> <span>読み込む</span>
-          </button>
-          <input
-            ref={fileInputRef}
-            type="file"
-            accept=".json,application/json"
-            style={{ display: 'none' }}
-            onChange={handleImportFile}
-          />
-
-          <button
-            type="button"
-            className="btn-secondary"
-            onClick={() => setPasteOpen(true)}
-            title="JSONテキストを貼り付けて読み込む"
-          >
-            <ClipboardPaste size={16} /> <span>貼り付け</span>
-          </button>
-
-          <button
-            type="button"
-            className="btn-secondary"
-            onClick={() =>
-              downloadContainerJson(
-                container,
-                `${activeEntry.name.trim() || 'dialogue_container'}.json`
-              )
-            }
-            title="JSONファイルとして保存"
-          >
-            <Download size={16} /> <span>書き出す</span>
-          </button>
-
-          <button
-            type="button"
-            className="btn-secondary"
-            onClick={handleCopyJson}
-            title="JSONをクリップボードにコピー"
-          >
-            {copied ? <Check size={16} /> : <Copy size={16} />}
-            <span>{copied ? 'コピーしました' : 'コピー'}</span>
+            <HelpCircle size={16} /> <span>ヘルプ</span>
           </button>
 
           <button
             type="button"
             className="btn-secondary"
             onClick={() => setDarkMode((prev) => !prev)}
-            title={darkMode ? 'ライトモードに切り替え' : 'ダークモードに切り替え'}
+            title={
+              darkMode ? 'ライトモードに切り替え' : 'ダークモードに切り替え'
+            }
+            aria-label={
+              darkMode ? 'ライトモードに切り替え' : 'ダークモードに切り替え'
+            }
           >
             {darkMode ? <Sun size={16} /> : <Moon size={16} />}
-          </button>
-
-          <button
-            type="button"
-            className="btn-secondary"
-            onClick={handleReset}
-            title="リセット"
-          >
-            <RotateCcw size={16} />
           </button>
         </div>
       </header>
@@ -666,20 +781,38 @@ export function App() {
       <main className="editor-workspace">
         <div className="graph-area">
           <ReactFlow
-            nodes={flowNodes}
+            nodes={nodes}
             edges={flowEdges}
             nodeTypes={nodeTypes}
             onNodesChange={onNodesChange}
+            onNodeDragStart={onNodeDragStart}
+            onNodeDragStop={onNodeDragStop}
             onEdgesChange={onEdgesChange}
             onConnect={onConnect}
             onNodeClick={(_, node) => {
               setSelectedNodeId(node.id);
               setMobileInspectorOpen(true);
             }}
+            forceColorMode={darkMode ? 'dark' : 'light'}
             fitView
             deleteKeyCode={['Backspace', 'Delete']}
           >
             <Background gap={18} size={1} />
+            <Panel position="top-left">
+              <button
+                type="button"
+                className="btn-secondary btn-sm graph-panel-btn"
+                disabled={container.allNodes.length <= 1}
+                title={
+                  container.allNodes.length <= 1
+                    ? '2件以上のノードがあると自動整列できます'
+                    : '開始ノードから順に整列'
+                }
+                onClick={handleAutoLayout}
+              >
+                <LayoutGrid size={14} /> 自動整列
+              </button>
+            </Panel>
             <Controls />
             <MiniMap className="desktop-only" />
           </ReactFlow>
@@ -715,26 +848,24 @@ export function App() {
         </aside>
       </main>
 
-      <ContainerManagerModal
-        isOpen={managerOpen}
+      <LocalDataModal
+        isOpen={localDataOpen}
+        initialTab={localDataTab}
         items={library.items}
         activeId={library.activeId}
-        onClose={() => setManagerOpen(false)}
+        onClose={() => setLocalDataOpen(false)}
         onSelect={handleSelectContainer}
         onCreate={handleCreateContainer}
         onRename={handleRenameContainer}
         onDuplicate={handleDuplicateContainer}
         onDelete={handleDeleteContainer}
         onSendToGitHub={(id) => {
-          setManagerOpen(false);
+          setLocalDataOpen(false);
           openGitHubModal('send', id);
         }}
-      />
-
-      <PasteJsonModal
-        isOpen={pasteOpen}
-        onClose={() => setPasteOpen(false)}
-        onImportText={handleImportText}
+        onImportOverwrite={handleImportOverwrite}
+        onImportAsNew={handleImportAsNew}
+        onResetActive={handleResetContainer}
       />
 
       <GitHubSyncModal
@@ -746,8 +877,17 @@ export function App() {
         onClose={() => setGithubModalOpen(false)}
         onRecordGitHubSync={handleRecordGitHubSync}
         onImportAsNew={handleImportFromGitHubAsNew}
-        onImportOverwrite={handleImportFromGitHubOverwrite}
+        onImportUpdateEntry={handleImportFromGitHubUpdateEntry}
       />
+
+      <PreviewModal
+        isOpen={previewOpen}
+        name={activeEntry.name}
+        container={container}
+        onClose={() => setPreviewOpen(false)}
+      />
+
+      <HelpModal isOpen={helpOpen} onClose={() => setHelpOpen(false)} />
     </div>
   );
 }

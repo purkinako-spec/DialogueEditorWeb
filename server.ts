@@ -581,10 +581,18 @@ app.post('/api/github/push', async (req, res) => {
 });
 
 async function startServer() {
-  const port = Number(process.env['PORT'] || 3000);
+  const envPort = process.env['PORT'];
+  const nginxPort = process.env['NGINX_PORT'];
+  const resolvedEnvPort =
+    envPort && (!nginxPort || envPort !== nginxPort) ? envPort : undefined;
+  const port = Number(process.env['DEFAULT_APP_PORT'] || resolvedEnvPort || 3000);
+
   if (process.env['NODE_ENV'] !== 'production') {
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: {
+        middlewareMode: true,
+        hmr: process.env['DISABLE_HMR'] === 'true' ? false : undefined,
+      },
       appType: 'spa',
     });
     app.use(vite.middlewares);
@@ -595,9 +603,24 @@ async function startServer() {
       res.sendFile(path.join(distPath, 'index.html'));
     });
   }
-  app.listen(port, '0.0.0.0', () => {
+
+  const server = app.listen(port, '0.0.0.0', () => {
     console.log(`Server listening on http://0.0.0.0:${port}`);
   });
+
+  server.on('error', (err) => {
+    console.error('Server failed to start:', err);
+    process.exit(1);
+  });
+
+  const shutdown = () => {
+    server.close(() => process.exit(0));
+  };
+  process.once('SIGTERM', shutdown);
+  process.once('SIGINT', shutdown);
 }
 
-startServer();
+startServer().catch((err) => {
+  console.error('Fatal startup error:', err);
+  process.exit(1);
+});
