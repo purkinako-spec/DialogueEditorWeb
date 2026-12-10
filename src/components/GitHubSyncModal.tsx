@@ -32,6 +32,8 @@ import {
 import {
   fetchGitHubConfigStatus,
   fetchGitHubFile,
+  getStoredGitHubToken,
+  setStoredGitHubToken,
   fetchRepoBranches,
   fetchRepoJsonTree,
   fetchUserRepos,
@@ -91,6 +93,7 @@ export function GitHubSyncModal({
   const [tab, setTab] = useState<GitHubModalTab>(initialTab);
 
   // Server token / config status
+  const [tokenInput, setTokenInput] = useState(() => getStoredGitHubToken());
   const [configStatus, setConfigStatus] = useState<GitHubConfigStatus>({
     pushEnabled: false,
     defaultRepo: '',
@@ -643,12 +646,32 @@ export function GitHubSyncModal({
           {tab === 'send' && (
             <div className="github-section">
               {!configStatus.pushEnabled && (
-                <div className="inline-alert inline-alert-warn">
-                  <AlertCircle size={15} />
-                  <div>
-                    <strong>送信機能を有効にするには:</strong>{' '}
-                    AI Studio の <strong>Settings &gt; Secrets</strong> に{' '}
-                    <code>GITHUB_TOKEN</code> を設定してください。
+                <div className="inline-alert inline-alert-warn" style={{ flexDirection: 'column', alignItems: 'stretch', gap: '8px' }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                    <AlertCircle size={15} />
+                    <strong>GitHub トークン（PAT）を入力してください:</strong>
+                  </div>
+                  <div style={{ display: 'flex', gap: '6px' }}>
+                    <input
+                      type="password"
+                      value={tokenInput}
+                      placeholder="ghp_... または github_pat_..."
+                      onChange={(e) => setTokenInput(e.target.value)}
+                      style={{ flex: 1 }}
+                    />
+                    <button
+                      type="button"
+                      className="btn-primary btn-sm"
+                      onClick={() => {
+                        setStoredGitHubToken(tokenInput);
+                        setConfigStatus((prev) => ({
+                          ...prev,
+                          pushEnabled: Boolean(tokenInput.trim()),
+                        }));
+                      }}
+                    >
+                      保存
+                    </button>
                   </div>
                 </div>
               )}
