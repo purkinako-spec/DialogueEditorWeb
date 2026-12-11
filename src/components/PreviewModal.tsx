@@ -1,6 +1,15 @@
 import { useEffect, useState } from 'react';
-import { Play, RotateCcw, ArrowRight, X, ArrowLeft } from 'lucide-react';
+import {
+  Play,
+  RotateCcw,
+  ArrowRight,
+  X,
+  ArrowLeft,
+  Code2,
+  Eye,
+} from 'lucide-react';
 import type { DialogueContainer } from '../types/dialogue';
+import { renderDialoguePreviewText } from '../utils/dialoguePreviewParser';
 
 interface PreviewModalProps {
   isOpen: boolean;
@@ -22,6 +31,7 @@ export function PreviewModal({
       : container.allNodes[0]?.nodeID || '';
 
   const [history, setHistory] = useState<string[]>(initialId ? [initialId] : []);
+  const [showRawTags, setShowRawTags] = useState(false);
 
   useEffect(() => {
     if (isOpen) {
@@ -50,6 +60,10 @@ export function PreviewModal({
     setHistory(initialId ? [initialId] : []);
   };
 
+  const hasTagsInCurrent =
+    Boolean(currentNode?.dialogueText) &&
+    /\[[^[\]\n]+\]|<[^>]+>/.test(currentNode?.dialogueText ?? '');
+
   return (
     <div className="modal-backdrop" onClick={onClose}>
       <div
@@ -61,6 +75,22 @@ export function PreviewModal({
             <Play size={16} /> テスト再生: {name.trim() || '（名前未入力）'}
           </h3>
           <div className="modal-header-actions">
+            <button
+              type="button"
+              className={`btn-secondary btn-sm ${showRawTags ? 'is-active' : ''}`}
+              onClick={() => setShowRawTags((prev) => !prev)}
+              title="リッチテキストとコマンドタグのプレビュー表示／原文タグ表示を切り替え"
+            >
+              {showRawTags ? (
+                <>
+                  <Eye size={14} /> プレビュー表示
+                </>
+              ) : (
+                <>
+                  <Code2 size={14} /> 原文タグ表示
+                </>
+              )}
+            </button>
             <button
               type="button"
               className="btn-secondary btn-sm"
@@ -125,8 +155,21 @@ export function PreviewModal({
                 <div className="sim-speaker">{currentNode.speakerName}</div>
               )}
               <div className="sim-text">
-                {currentNode.dialogueText || '（セリフ未入力）'}
+                {!currentNode.dialogueText
+                  ? '（セリフ未入力）'
+                  : showRawTags
+                    ? currentNode.dialogueText
+                    : renderDialoguePreviewText(currentNode.dialogueText)}
               </div>
+
+              {!showRawTags && hasTagsInCurrent && (
+                <div className="sim-legend">
+                  <span className="sim-cmd-chip is-command">コマンド</span>
+                  <span>実装済みタグ</span>
+                  <span className="sim-cmd-chip is-memo">演出メモ</span>
+                  <span>自由記述メモ</span>
+                </div>
+              )}
 
               {currentNode.choices.length > 0 ? (
                 <div className="sim-choices">
@@ -152,7 +195,11 @@ export function PreviewModal({
                         onClick={() => handleAdvance(choice.targetNodeID)}
                       >
                         <span>
-                          {choice.choiceText || `選択肢 ${idx + 1}`}
+                          {!choice.choiceText
+                            ? `選択肢 ${idx + 1}`
+                            : showRawTags
+                              ? choice.choiceText
+                              : renderDialoguePreviewText(choice.choiceText)}
                           {choice.conditionKey && (
                             <small className="sim-cond">
                               {' '}

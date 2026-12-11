@@ -7,6 +7,11 @@ export type ConditionOperator =
   | 'NotEqual';
 
 export type BranchType =
+  | 'DefaultChoiceHandler'
+  | 'AutoBranchHandler'
+  | 'KeyNavBranchHandler'
+  | 'PrefabUIBranchHandler'
+  | 'RandomChoiceHandler'
   | 'DefaultChoice'
   | 'AutoBranch'
   | 'SpecialUI'
@@ -50,17 +55,60 @@ export const CONDITION_OPERATORS: { value: ConditionOperator; label: string }[] 
 ];
 
 export const BRANCH_TYPES: BranchType[] = [
-  'DefaultChoice',
-  'AutoBranch',
-  'SpecialUI',
-  'CustomUI',
+  'DefaultChoiceHandler',
+  'AutoBranchHandler',
+  'KeyNavBranchHandler',
+  'PrefabUIBranchHandler',
+  'RandomChoiceHandler',
 ];
+
+export const BRANCH_TYPE_META: Record<
+  string,
+  { label: string; description: string }
+> = {
+  DefaultChoiceHandler: {
+    label: '通常の選択肢 (DefaultChoiceHandler)',
+    description: '標準UIに選択肢ボタンを表示します（フラグ条件対応）。',
+  },
+  AutoBranchHandler: {
+    label: '自動分岐 (AutoBranchHandler)',
+    description: '入力を待たずに指定した分岐先へ自動で進みます（優先度高）。',
+  },
+  KeyNavBranchHandler: {
+    label: 'キー・十字キー操作UI (KeyNavBranchHandler)',
+    description: '上下キーやゲームパッドでカーソル移動して選ぶUIを表示します（フラグ条件対応）。',
+  },
+  PrefabUIBranchHandler: {
+    label: '独自プレハブUI (PrefabUIBranchHandler)',
+    description: 'Unity側で用意した独自デザインの選択肢UIプレハブを表示します（フラグ条件対応）。',
+  },
+  RandomChoiceHandler: {
+    label: 'ランダム自動分岐 (RandomChoiceHandler)',
+    description: '設定された選択肢の中からランダムで1つを自動選択して進みます。',
+  },
+  DefaultChoice: {
+    label: '通常の選択肢・旧表記 (DefaultChoice)',
+    description: 'DefaultChoiceHandler と互換動作する旧表記です。',
+  },
+  AutoBranch: {
+    label: '自動分岐・旧表記 (AutoBranch)',
+    description: 'AutoBranchHandler と互換動作する旧表記です。',
+  },
+  SpecialUI: {
+    label: '特殊UI・旧表記 (SpecialUI)',
+    description: '旧表記の分岐タイプです。',
+  },
+  CustomUI: {
+    label: 'カスタムUI・旧表記 (CustomUI)',
+    description: '旧表記の分岐タイプです。',
+  },
+};
 
 export function createEmptyChoice(): ChoiceData {
   return {
     choiceText: 'New Choice',
     targetNodeID: '',
-    branchType: 'DefaultChoice',
+    branchType: 'DefaultChoiceHandler',
     conditionKey: '',
     conditionOperator: 'GreaterOrEqual',
     conditionValue: 0,

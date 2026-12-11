@@ -85,25 +85,12 @@ export function HelpModal({ isOpen, onClose }: HelpModalProps) {
                 <h4>
                   <KeyRound size={14} /> GitHubトークンについて
                 </h4>
-                <p className="help-lead">
-                  GitHubトークンは、データを送るための<strong>「鍵」</strong>のようなものです。これを設定することで、作成した会話データをこのエディターからGitHubへ直接保存（送信）できるようになります。
-                </p>
                 <ul>
                   <li>
-                    <strong>GitHubトークンの受け取り方</strong>: <strong>きなこに問い合わせる</strong>、または<strong>持っている人にもらう</strong>ことで受け取れます（受け取ったトークンをコピーしてそのまま使います）。
+                    <strong>入手方法</strong>: <strong>きなこに問い合わせる</strong>、または<strong>持っている人にもらう</strong>
                   </li>
                   <li>
-                    <strong>入力する場所</strong>: 上部ツールバーの{' '}
-                    <strong>「GitHub送信」</strong>（または{' '}
-                    <strong>「GitHub受信」</strong>）を開き、上部の{' '}
-                    <strong>「接続設定」</strong> にある「GitHubトークン」欄に貼り付けて{' '}
-                    <strong>「保存」</strong> を押します。
-                  </li>
-                  <li>
-                    <strong>一度設定すればOK</strong>: トークンはこのブラウザ内に保存されるため、同じブラウザで作業する間は毎回入力し直す必要はありません。
-                  </li>
-                  <li>
-                    <strong>受信だけの場合</strong>: 公開リポジトリの会話を見る・受け取るだけなら、トークンなしでも利用できます。
+                    <strong>設定場所</strong>: 上部の <strong>「GitHub送信」</strong> → <strong>「接続設定」</strong> → <strong>「GitHubトークン」</strong> に入力して <strong>「保存」</strong>
                   </li>
                 </ul>
               </div>
@@ -137,7 +124,7 @@ export function HelpModal({ isOpen, onClose }: HelpModalProps) {
                     <div className="help-step-content">
                       <div className="help-step-title">会話の名前を決める</div>
                       <p className="help-step-desc">
-                        画面左上にある「<strong>なんのコンテナか入力...</strong>」の入力欄に、作る会話のタイトルやシーン名（例：
+                        画面左上の <strong>「会話名」</strong> 入力欄に、作る会話のタイトルやシーン名（例：
                         <code>第1章_村人との会話</code>）を入力します。
                       </p>
                       <div className="help-step-note">
@@ -154,9 +141,10 @@ export function HelpModal({ isOpen, onClose }: HelpModalProps) {
                       </div>
                       <p className="help-step-desc">
                         グラフ上のノードをクリックすると右側に <strong>「会話の編集」</strong>{' '}
-                        が開きます。<strong>話者名</strong>と<strong>セリフ・本文</strong>（演出を入れたい場合は{' '}
-                        <code>[笑顔]</code> や <code>[画面を揺らす]</code>、継続演出の終わりは{' '}
-                        <code>[/演出名]</code>）を入力します。次に <strong>「会話ノードを追加」</strong>{' '}
+                        が開きます。<strong>話者名</strong>と<strong>セリフ・本文</strong>を入力します（演出はセリフ欄上の <strong>「コマンド挿入」</strong> から選べます。書き方がわからない場合は{' '}
+                        <code>[笑顔]</code> や <code>[画面を揺らす]</code> のように{' '}
+                        <code>[演出の説明]</code> だけ書いても問題ありません／継続演出の終わりは{' '}
+                        <code>[/演出名]</code>）。次に <strong>「会話ノードを追加」</strong>{' '}
                         で会話ブロックを増やし、ノード右側の丸から次のノード左側の丸へドラッグして流れをつなぎます（スマホでは丸をタップ→接続先の丸をタップ）。
                       </p>
                       <div className="help-step-note">
@@ -203,8 +191,7 @@ export function HelpModal({ isOpen, onClose }: HelpModalProps) {
                         「GitHub受信」から受け取るデータを選択して、「ローカルに新規追加」を押す
                       </div>
                       <p className="help-step-desc">
-                        上部ツールバーの <strong>「GitHub受信」</strong> を押し、一覧から受け取りたいJSONファイルを選びます。下の会話プレビューで中身を確認したら、右下の{' '}
-                        <strong>「ローカルに新規追加」</strong> を押します。
+                        上部ツールバーの <strong>「GitHub受信」</strong> を押し、一覧から受け取りたいファイルを選びます。必要なら <strong>「プレビューを見る」</strong> で中身を確認し、<strong>「ローカルに新規追加」</strong> を押します。
                       </p>
                       <div className="help-step-note">
                         補足：すでに同じファイルから受け取ったデータがローカルにある場合は、<strong>「〇〇を最新に更新」</strong>（上書き）と{' '}
@@ -256,7 +243,7 @@ export function HelpModal({ isOpen, onClose }: HelpModalProps) {
                 <h4>1. 会話ノードの追加と配置</h4>
                 <ul>
                   <li>
-                    上部の <strong>「会話ノードを追加」</strong> を押すと、新しい会話ブロックがグラフに追加されます。
+                    上部の <strong>「会話ノードを追加」</strong>、またはグラフ上の空いている場所を <strong>右クリック →「ここに会話ノードを追加」</strong> を押すと、新しい会話ブロックが追加されます。
                   </li>
                   <li>
                     ノードはドラッグして自由に移動できます。重なった場合は左上の{' '}
@@ -300,7 +287,10 @@ export function HelpModal({ isOpen, onClose }: HelpModalProps) {
                     <strong>開始地点にする</strong>: 会話が一番最初に始まるノードを1つ指定します。「開始」バッジが付きます。
                   </li>
                   <li>
-                    <strong>演出メモ</strong>: セリフ内に <code>[演出の説明]</code> や <code>[/演出の説明]</code> の形式でメモを書けます。
+                    <strong>演出コマンド・リッチテキスト・演出メモ</strong>: セリフ欄上の <strong>「コマンド挿入」</strong> から演出コマンド、<strong>「リッチテキスト」</strong> から文字色・太字・サイズ・配置などの TextMeshPro タグを選べます。わからない場合は <code>[笑顔]</code> や <code>[画面を揺らす]</code> のように <code>[演出の説明]</code> だけ書いておくだけでも問題ありません（継続する演出の終わりは <code>[/演出の説明]</code>）。
+                  </li>
+                  <li>
+                    <strong>便利な編集・チェック機能</strong>: 編集パネルの「この会話の次にノードを追加」やノード複製、グラフ左上の <strong>「元に戻す」「検索」「会話チェック」</strong>（孤立ノード・リンク切れ診断や、自由記述の <code>[演出メモ]</code> 一覧抽出）も活用できます。
                   </li>
                 </ul>
               </div>
@@ -315,7 +305,7 @@ export function HelpModal({ isOpen, onClose }: HelpModalProps) {
                     <strong>選択肢が1件以上のとき</strong>: 「次の会話」は無効になり、各選択肢ごとの「分岐先の会話」へ進むようになります。
                   </li>
                   <li>
-                    <strong>分岐タイプ・条件</strong>: 通常の選択肢（<code>DefaultChoice</code>）のほか、条件数値による自動分岐（<code>AutoBranch</code>）などを設定できます。
+                    <strong>分岐タイプ・条件</strong>: 通常の選択肢（<code>DefaultChoiceHandler</code>）のほか、自動分岐（<code>AutoBranchHandler</code>）、キー操作UI（<code>KeyNavBranchHandler</code>）、独自プレハブUI（<code>PrefabUIBranchHandler</code>）、ランダム分岐（<code>RandomChoiceHandler</code>）などを設定できます。
                   </li>
                 </ul>
               </div>
@@ -353,13 +343,28 @@ export function HelpModal({ isOpen, onClose }: HelpModalProps) {
           {category === 'github' && (
             <div className="help-section">
               <div className="help-card">
+                <h4>GitHubトークン (PAT) の仕組みと詳細</h4>
+                <ul>
+                  <li>
+                    <strong>役割</strong>: 作成した会話データを自分のブラウザから GitHub リポジトリへ直接送信（保存）するための「鍵」です。
+                  </li>
+                  <li>
+                    <strong>ブラウザへの保存</strong>: 一度「保存」したトークンはこのブラウザ内に記録されるため、同じブラウザで作業する間は毎回入力し直す必要はありません。
+                  </li>
+                  <li>
+                    <strong>必要な権限</strong>: 送信（Push）や非公開リポジトリの閲覧には、<code>Contents: Read &amp; Write</code> 権限付きの Personal Access Token が必要です。設定できている場合は画面右上に緑色で <strong>「送信可」</strong> と表示されます。
+                  </li>
+                  <li>
+                    <strong>受信だけの場合</strong>: 公開リポジトリの会話を見る・受け取るだけなら、トークンなしでも利用できます。
+                  </li>
+                </ul>
+              </div>
+
+              <div className="help-card">
                 <h4>接続設定（送信・受信共通）</h4>
                 <ul>
                   <li>
-                    GitHub ウィンドウ上部の <strong>「接続設定」</strong> からリポジトリ（<code>owner/repo</code>）、ブランチ、トークンを設定できます。
-                  </li>
-                  <li>
-                    <strong>送信（Push）や非公開リポジトリの閲覧</strong>には、GitHub の Personal Access Token（<code>Contents: Read & Write</code> 権限）が必要です。公開リポジトリの受信だけならトークンなしでも使えます。
+                    GitHub ウィンドウ上部の <strong>「接続設定」</strong> からリポジトリ（<code>owner/repo</code>）、ブランチ、トークンを設定できます。リポジトリとブランチは通常自動設定されているため、変更が必要な場合のみ編集してください。
                   </li>
                 </ul>
               </div>

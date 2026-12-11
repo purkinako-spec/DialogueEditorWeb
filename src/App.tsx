@@ -32,6 +32,14 @@ import {
   LayoutGrid,
   Maximize2,
   Trash2,
+  Undo2,
+  Redo2,
+  Search,
+  AlertTriangle,
+  StickyNote,
+  Copy,
+  ArrowRight,
+  X,
 } from 'lucide-react';
 
 import {
@@ -50,6 +58,10 @@ import {
   type GitHubSyncInfo,
 } from './utils/jsonIO';
 import {
+  analyzeDialogueContainer,
+  extractCustomMemos,
+} from './utils/dialogueDiagnostics';
+import {
   DialogueNodeCard,
   type DialogueFlowNodeData,
 } from './components/DialogueNodeCard';
@@ -64,6 +76,10 @@ import {
 } from './components/GitHubSyncModal';
 import { PreviewModal } from './components/PreviewModal';
 import { HelpModal } from './components/HelpModal';
+import {
+  DialogueDiagnosticsModal,
+  type DiagnosticsTab,
+} from './components/DialogueDiagnosticsModal';
 import './App.css';
 
 const nodeTypes = {
@@ -83,6 +99,7 @@ function toFinitePosition(
 function buildFlowNodes(
   container: DialogueContainer,
   selectedNodeId: string | null,
+  reachableIds?: Set<string>,
   prevNodes?: Node<DialogueFlowNodeData>[],
 ): Node<DialogueFlowNodeData>[] {
   const prevById = prevNodes
@@ -100,6 +117,9 @@ function buildFlowNodes(
         Boolean(dn.nextNodeID) &&
         !nodeIds.has(dn.nextNodeID)) ||
       dn.choices.some((c) => !c.targetNodeID || !nodeIds.has(c.targetNodeID));
+    const isUnreachable = Boolean(
+      reachableIds && container.startNodeID && !reachableIds.has(dn.nodeID),
+    );
 
     if (
       existing &&
@@ -107,6 +127,7 @@ function buildFlowNodes(
         (existing.data.dialogueNode === dn &&
           existing.data.isStart === isStart &&
           Boolean(existing.data.missingTarget) === missingTarget &&
+          Boolean(existing.data.isUnreachable) === isUnreachable &&
           Boolean(existing.selected) === isSelected &&
           existing.position.x === safePos.x &&
           existing.position.y === safePos.y))
@@ -124,13 +145,14 @@ function buildFlowNodes(
         dialogueNode: dn,
         isStart,
         missingTarget,
+        isUnreachable,
       },
     };
   });
 }
 
 function DialogueEditorApp() {
-  const { fitView, screenToFlowPosition } = useReactFlow<
+  const { fitView, screenToFlowPosition, setCenter, getZoom } = useReactFlow<
     Node<DialogueFlowNodeData>,
     Edge
   >();
@@ -143,21 +165,66 @@ function DialogueEditorApp() {
     library.items.find((item) => item.id === library.activeId) ??
     library.items[0];
   const container = activeEntry.container;
+  const containerRef = useRef<DialogueContainer>(container);
+  containerRef.current = container;
+
+  const [undoStack, setUndoStack] = useState<DialogueContainer[]>([]);
+  const [redoStack, setRedoStack] = useState<DialogueContainer[]>([]);
+  const lastCoalesceRef = useRef<{ key: string; at: number } | null>(null);
+  const dragStartContainerRef = useRef<DialogueContainer | null>(null);
+
+  const diagnostics = useMemo(
+    () => analyzeDialogueContainer(container),
+    [container],
+  );
+  const customMemos = useMemo(
+    () => extractCustomMemos(container),
+    [container],
+  );
+
+  const resetHistory = useCallback(() => {
+    setUndoStack([]);
+    setRedoStack([]);
+    lastCoalesceRef.current = null;
+  }, []);
 
   const setContainer = useCallback(
     (
       updater:
         | DialogueContainer
         | ((prev: DialogueContainer) => DialogueContainer),
+      options?: { coalesceKey?: string; recordHistory?: boolean },
     ) => {
+      const prevContainer = containerRef.current;
+      const nextContainer =
+        typeof updater === 'function' ? updater(prevContainer) : updater;
+      if (nextContainer === prevContainer) return;
+
+      const recordHistory = options?.recordHistory ?? true;
+      if (recordHistory) {
+        const coalesceKey = options?.coalesceKey;
+        const lastCoalesce = lastCoalesceRef.current;
+        const now = Date.now();
+        const shouldCoalesce =
+          Boolean(coalesceKey) &&
+          lastCoalesce !== null &&
+          lastCoalesce.key === coalesceKey &&
+          now - lastCoalesce.at < 700;
+
+        if (!shouldCoalesce) {
+          setUndoStack((stack) => [...stack.slice(-49), prevContainer]);
+        }
+        lastCoalesceRef.current = coalesceKey
+          ? { key: coalesceKey, at: now }
+          : null;
+        setRedoStack([]);
+      }
+
+      containerRef.current = nextContainer;
       setLibrary((prevLib) => {
         const currentEntry =
           prevLib.items.find((i) => i.id === prevLib.activeId) ??
           prevLib.items[0];
-        const nextContainer =
-          typeof updater === 'function'
-            ? updater(currentEntry.container)
-            : updater;
         return {
           ...prevLib,
           items: prevLib.items.map((item) =>
@@ -182,11 +249,12 @@ function DialogueEditorApp() {
   const [connectingHint, setConnectingHint] = useState(false);
   const [nodes, setNodes, handleFlowNodesChange] = useNodesState<
     Node<DialogueFlowNodeData>
-  >(buildFlowNodes(container, selectedNodeId));
+  >(buildFlowNodes(container, selectedNodeId, diagnostics.reachableIds));
   const isDraggingRef = useRef(false);
   const lastDragEndAtRef = useRef(0);
   const lastConnectEndAtRef = useRef(0);
   const graphAreaRef = useRef<HTMLDivElement>(null);
+  const searchInputRef = useRef<HTMLInputElement>(null);
 
   const [mobileInspectorOpen, setMobileInspectorOpen] = useState(false);
   const [localDataOpen, setLocalDataOpen] = useState(false);
@@ -198,7 +266,24 @@ function DialogueEditorApp() {
   );
   const [previewOpen, setPreviewOpen] = useState(false);
   const [helpOpen, setHelpOpen] = useState(false);
+  const [diagnosticsOpen, setDiagnosticsOpen] = useState(false);
+  const [diagnosticsTab, setDiagnosticsTab] =
+    useState<DiagnosticsTab>('health');
+  const [nodeSearchOpen, setNodeSearchOpen] = useState(false);
+  const [nodeSearchQuery, setNodeSearchQuery] = useState('');
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [contextMenu, setContextMenu] = useState<
+    | {
+        kind: 'pane';
+        x: number;
+        y: number;
+        flowPos: { x: number; y: number };
+      }
+    | { kind: 'node'; x: number; y: number; nodeId: string }
+    | { kind: 'edge'; x: number; y: number; edgeId: string }
+    | null
+  >(null);
+  const contextMenuRef = useRef<HTMLDivElement>(null);
   const [darkMode, setDarkMode] = useState<boolean>(() => {
     return localStorage.getItem('dialogue_editor_theme') === 'dark';
   });
@@ -233,9 +318,39 @@ function DialogueEditorApp() {
   }, []);
 
   useEffect(() => {
+    if (!contextMenu) return;
+    const handlePointerDown = (e: PointerEvent) => {
+      if (
+        contextMenuRef.current &&
+        e.target instanceof globalThis.Node &&
+        contextMenuRef.current.contains(e.target)
+      ) {
+        return;
+      }
+      setContextMenu(null);
+    };
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setContextMenu(null);
+      }
+    };
+    window.addEventListener('pointerdown', handlePointerDown);
+    window.addEventListener('keydown', handleKeyDown);
+    return () => {
+      window.removeEventListener('pointerdown', handlePointerDown);
+      window.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [contextMenu]);
+
+  useEffect(() => {
     if (isDraggingRef.current) return;
     setNodes((prev) => {
-      const next = buildFlowNodes(container, selectedNodeId, prev);
+      const next = buildFlowNodes(
+        container,
+        selectedNodeId,
+        diagnostics.reachableIds,
+        prev,
+      );
       if (
         next.length === prev.length &&
         next.every((n, idx) => n === prev[idx])
@@ -244,11 +359,99 @@ function DialogueEditorApp() {
       }
       return next;
     });
-  }, [container, selectedNodeId, setNodes]);
+  }, [container, selectedNodeId, diagnostics.reachableIds, setNodes]);
 
   useEffect(() => {
     scheduleFitView();
   }, [activeEntry.id, scheduleFitView]);
+
+  const handleUndo = useCallback(() => {
+    setUndoStack((prevStack) => {
+      if (prevStack.length === 0) return prevStack;
+      const target = prevStack[prevStack.length - 1];
+      const current = containerRef.current;
+      setRedoStack((r) => [...r.slice(-49), current]);
+      setContainer(target, { recordHistory: false });
+      setSelectedNodeId((cur) =>
+        cur && target.allNodes.some((n) => n.nodeID === cur)
+          ? cur
+          : target.startNodeID || target.allNodes[0]?.nodeID || null,
+      );
+      lastCoalesceRef.current = null;
+      return prevStack.slice(0, -1);
+    });
+  }, [setContainer]);
+
+  const handleRedo = useCallback(() => {
+    setRedoStack((prevStack) => {
+      if (prevStack.length === 0) return prevStack;
+      const target = prevStack[prevStack.length - 1];
+      const current = containerRef.current;
+      setUndoStack((u) => [...u.slice(-49), current]);
+      setContainer(target, { recordHistory: false });
+      setSelectedNodeId((cur) =>
+        cur && target.allNodes.some((n) => n.nodeID === cur)
+          ? cur
+          : target.startNodeID || target.allNodes[0]?.nodeID || null,
+      );
+      lastCoalesceRef.current = null;
+      return prevStack.slice(0, -1);
+    });
+  }, [setContainer]);
+
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (
+        localDataOpen ||
+        githubModalOpen ||
+        previewOpen ||
+        helpOpen ||
+        diagnosticsOpen
+      ) {
+        return;
+      }
+      const targetEl = e.target as HTMLElement | null;
+      if (
+        targetEl &&
+        (targetEl.tagName === 'INPUT' ||
+          targetEl.tagName === 'TEXTAREA' ||
+          targetEl.tagName === 'SELECT' ||
+          targetEl.isContentEditable)
+      ) {
+        return;
+      }
+      if ((e.metaKey || e.ctrlKey) && !e.altKey) {
+        const key = e.key.toLowerCase();
+        if (key === 'z') {
+          e.preventDefault();
+          if (e.shiftKey) {
+            handleRedo();
+          } else {
+            handleUndo();
+          }
+        } else if (key === 'y' && !e.shiftKey) {
+          e.preventDefault();
+          handleRedo();
+        }
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [
+    localDataOpen,
+    githubModalOpen,
+    previewOpen,
+    helpOpen,
+    diagnosticsOpen,
+    handleUndo,
+    handleRedo,
+  ]);
+
+  useEffect(() => {
+    if (nodeSearchOpen) {
+      window.setTimeout(() => searchInputRef.current?.focus(), 20);
+    }
+  }, [nodeSearchOpen]);
 
   const flowEdges: Edge[] = useMemo(() => {
     const edges: Edge[] = [];
@@ -313,7 +516,7 @@ function DialogueEditorApp() {
         }
       }
 
-      if (!isDraggingRef.current) {
+      if (!isDraggingRef.current && Date.now() - lastDragEndAtRef.current > 120) {
         const committedPositions = new Map<string, { x: number; y: number }>();
         for (const c of changes) {
           if (
@@ -330,13 +533,16 @@ function DialogueEditorApp() {
           }
         }
         if (committedPositions.size > 0) {
-          setContainer((prev) => ({
-            ...prev,
-            allNodes: prev.allNodes.map((dn) => {
-              const pos = committedPositions.get(dn.nodeID);
-              return pos ? { ...dn, graphPosition: pos } : dn;
+          setContainer(
+            (prev) => ({
+              ...prev,
+              allNodes: prev.allNodes.map((dn) => {
+                const pos = committedPositions.get(dn.nodeID);
+                return pos ? { ...dn, graphPosition: pos } : dn;
+              }),
             }),
-          }));
+            { recordHistory: false },
+          );
         }
       }
     },
@@ -346,6 +552,7 @@ function DialogueEditorApp() {
   const onNodeDragStart: OnNodeDrag<Node<DialogueFlowNodeData>> = useCallback(
     () => {
       isDraggingRef.current = true;
+      dragStartContainerRef.current = containerRef.current;
       setSelectedEdgeId(null);
     },
     [],
@@ -371,7 +578,13 @@ function DialogueEditorApp() {
         }
       }
 
-      if (movedPositions.size === 0) return;
+      if (movedPositions.size === 0) {
+        dragStartContainerRef.current = null;
+        return;
+      }
+
+      const preDrag = dragStartContainerRef.current;
+      dragStartContainerRef.current = null;
 
       setContainer((prev) => {
         let changed = false;
@@ -387,7 +600,12 @@ function DialogueEditorApp() {
           }
           return dn;
         });
-        return changed ? { ...prev, allNodes: nextNodes } : prev;
+        if (!changed) return prev;
+        if (preDrag) {
+          // Ensure pre-drag snapshot is what gets pushed even if intermediate tweaks occurred
+          return { ...prev, allNodes: nextNodes };
+        }
+        return { ...prev, allNodes: nextNodes };
       });
     },
     [setContainer],
@@ -481,38 +699,58 @@ function DialogueEditorApp() {
     [setContainer],
   );
 
-  const handleAddNode = () => {
-    let targetPosition = { x: 160, y: 160 };
-    const rect = graphAreaRef.current?.getBoundingClientRect();
-    if (rect && rect.width > 0 && rect.height > 0) {
-      const flowCenter = screenToFlowPosition({
-        x: rect.left + rect.width / 2,
-        y: rect.top + rect.height / 2,
-      });
-      if (Number.isFinite(flowCenter.x) && Number.isFinite(flowCenter.y)) {
-        const stagger = ((container.allNodes.length % 4) - 1.5) * 24;
-        targetPosition = {
-          x: Math.round(flowCenter.x - 110 + stagger),
-          y: Math.round(flowCenter.y - 60 + stagger),
-        };
+  const addNodeAtPosition = useCallback(
+    (explicitPos?: { x: number; y: number }) => {
+      let targetPosition = explicitPos ?? { x: 160, y: 160 };
+      if (!explicitPos) {
+        const rect = graphAreaRef.current?.getBoundingClientRect();
+        if (rect && rect.width > 0 && rect.height > 0) {
+          const flowCenter = screenToFlowPosition({
+            x: rect.left + rect.width / 2,
+            y: rect.top + rect.height / 2,
+          });
+          if (Number.isFinite(flowCenter.x) && Number.isFinite(flowCenter.y)) {
+            const stagger = ((container.allNodes.length % 4) - 1.5) * 24;
+            targetPosition = {
+              x: Math.round(flowCenter.x - 110 + stagger),
+              y: Math.round(flowCenter.y - 60 + stagger),
+            };
+          }
+        }
       }
-    }
 
-    setContainer((prev) => {
-      const newId = generateUniqueNodeId(prev.allNodes);
-      const newNode = createEmptyNode(newId, targetPosition);
-      setSelectedNodeId(newId);
-      setSelectedEdgeId(null);
-      if (window.innerWidth > 768) {
-        setMobileInspectorOpen(true);
-      }
-      return {
-        ...prev,
-        startNodeID: prev.startNodeID || newId,
-        allNodes: [...prev.allNodes, newNode],
-      };
-    });
+      setContainer((prev) => {
+        const newId = generateUniqueNodeId(prev.allNodes);
+        const newNode = createEmptyNode(newId, targetPosition);
+        setSelectedNodeId(newId);
+        setSelectedEdgeId(null);
+        if (window.innerWidth > 768) {
+          setMobileInspectorOpen(true);
+        }
+        return {
+          ...prev,
+          startNodeID: prev.startNodeID || newId,
+          allNodes: [...prev.allNodes, newNode],
+        };
+      });
+    },
+    [container.allNodes.length, screenToFlowPosition, setContainer],
+  );
+
+  const handleAddNode = () => {
+    addNodeAtPosition();
   };
+
+  const clampMenuPosition = useCallback((clientX: number, clientY: number) => {
+    const rect = graphAreaRef.current?.getBoundingClientRect();
+    if (!rect) return { x: 16, y: 16 };
+    const rawX = clientX - rect.left;
+    const rawY = clientY - rect.top;
+    return {
+      x: Math.max(8, Math.min(rawX, Math.max(8, rect.width - 216))),
+      y: Math.max(8, Math.min(rawY, Math.max(8, rect.height - 150))),
+    };
+  }, []);
 
   const handleAutoLayout = () => {
     setContainer((prev) => {
@@ -580,13 +818,129 @@ function DialogueEditorApp() {
     scheduleFitView();
   };
 
+  const handleJumpToNode = useCallback(
+    (nodeId: string) => {
+      const target = containerRef.current.allNodes.find(
+        (n) => n.nodeID === nodeId,
+      );
+      if (!target) return;
+      setSelectedNodeId(nodeId);
+      setSelectedEdgeId(null);
+      setCenter(target.graphPosition.x + 125, target.graphPosition.y + 70, {
+        zoom: Math.max(getZoom(), 0.85),
+        duration: 240,
+      });
+    },
+    [getZoom, setCenter],
+  );
+
+  const handleAddNextNode = useCallback(
+    (sourceNodeId: string, choiceIndex?: number) => {
+      const prev = containerRef.current;
+      const src = prev.allNodes.find((n) => n.nodeID === sourceNodeId);
+      if (!src) return;
+
+      let targetPos = {
+        x: src.graphPosition.x + 330,
+        y: src.graphPosition.y + (choiceIndex !== undefined ? choiceIndex * 165 : 0),
+      };
+      while (
+        prev.allNodes.some(
+          (n) =>
+            Math.abs(n.graphPosition.x - targetPos.x) < 120 &&
+            Math.abs(n.graphPosition.y - targetPos.y) < 90,
+        )
+      ) {
+        targetPos = { x: targetPos.x, y: targetPos.y + 150 };
+      }
+
+      const newId = generateUniqueNodeId(prev.allNodes);
+      const newNode = createEmptyNode(newId, targetPos);
+
+      const updatedNodes = prev.allNodes.map((dn) => {
+        if (dn.nodeID !== sourceNodeId) return dn;
+        if (choiceIndex !== undefined && dn.choices[choiceIndex]) {
+          return {
+            ...dn,
+            choices: dn.choices.map((c, idx) =>
+              idx === choiceIndex ? { ...c, targetNodeID: newId } : c,
+            ),
+          };
+        }
+        return { ...dn, nextNodeID: newId };
+      });
+
+      setContainer({
+        ...prev,
+        startNodeID: prev.startNodeID || newId,
+        allNodes: [...updatedNodes, newNode],
+      });
+      setSelectedNodeId(newId);
+      setSelectedEdgeId(null);
+      setCenter(targetPos.x + 125, targetPos.y + 70, {
+        zoom: Math.max(getZoom(), 0.85),
+        duration: 240,
+      });
+    },
+    [getZoom, setCenter, setContainer],
+  );
+
+  const handleDuplicateNode = useCallback(
+    (sourceNodeId: string) => {
+      const prev = containerRef.current;
+      const src = prev.allNodes.find((n) => n.nodeID === sourceNodeId);
+      if (!src) return;
+
+      const newId = generateUniqueNodeId(prev.allNodes);
+      const targetPos = {
+        x: src.graphPosition.x + 42,
+        y: src.graphPosition.y + 84,
+      };
+      const clonedNode: DialogueNode = {
+        ...src,
+        nodeID: newId,
+        graphPosition: targetPos,
+        nextNodeID: '',
+        choices: src.choices.map((c) => ({ ...c, targetNodeID: '' })),
+      };
+
+      setContainer({
+        ...prev,
+        allNodes: [...prev.allNodes, clonedNode],
+      });
+      setSelectedNodeId(newId);
+      setSelectedEdgeId(null);
+      setCenter(targetPos.x + 125, targetPos.y + 70, {
+        zoom: Math.max(getZoom(), 0.85),
+        duration: 240,
+      });
+    },
+    [getZoom, setCenter, setContainer],
+  );
+
   const handleUpdateNode = (updated: DialogueNode) => {
-    setContainer((prev) => ({
-      ...prev,
-      allNodes: prev.allNodes.map((n) =>
-        n.nodeID === updated.nodeID ? updated : n,
-      ),
-    }));
+    const prevNode = containerRef.current.allNodes.find(
+      (n) => n.nodeID === updated.nodeID,
+    );
+    const isStructuralEdit =
+      !prevNode ||
+      prevNode.choices.length !== updated.choices.length ||
+      prevNode.nextNodeID !== updated.nextNodeID ||
+      prevNode.choices.some(
+        (c, i) =>
+          c.targetNodeID !== updated.choices[i]?.targetNodeID ||
+          c.branchType !== updated.choices[i]?.branchType,
+      );
+
+    setContainer(
+      (prev) => ({
+        ...prev,
+        allNodes: prev.allNodes.map((n) =>
+          n.nodeID === updated.nodeID ? updated : n,
+        ),
+      }),
+      isStructuralEdit ? undefined : { coalesceKey: updated.nodeID },
+    );
   };
 
   const handleRenameNodeId = (oldId: string, newId: string) => {
@@ -658,6 +1012,7 @@ function DialogueEditorApp() {
       activeId: entry.id,
       items: [entry, ...prev.items],
     }));
+    resetHistory();
     setSelectedNodeId(
       parsed.startNodeID || parsed.allNodes[0]?.nodeID || null,
     );
@@ -678,6 +1033,7 @@ function DialogueEditorApp() {
     const target = library.items.find((i) => i.id === id);
     if (!target) return;
     setLibrary((prev) => ({ ...prev, activeId: id }));
+    resetHistory();
     setSelectedNodeId(
       target.container.startNodeID ||
         target.container.allNodes[0]?.nodeID ||
@@ -695,6 +1051,7 @@ function DialogueEditorApp() {
       activeId: entry.id,
       items: [entry, ...prev.items],
     }));
+    resetHistory();
     setSelectedNodeId(fresh.startNodeID);
     setLocalDataOpen(false);
   };
@@ -718,6 +1075,7 @@ function DialogueEditorApp() {
       activeId: entry.id,
       items: [entry, ...prev.items],
     }));
+    resetHistory();
     setSelectedNodeId(cloned.startNodeID);
   };
 
@@ -729,6 +1087,7 @@ function DialogueEditorApp() {
         prev.activeId === id ? remaining[0].id : prev.activeId;
       return { activeId: nextActive, items: remaining };
     });
+    resetHistory();
   };
 
   const handleRecordGitHubSync = useCallback(
@@ -807,6 +1166,27 @@ function DialogueEditorApp() {
   const allNodeIds = container.allNodes.map((n) => n.nodeID);
   const activeSendStatus = getContainerSendStatus(activeEntry);
 
+  const searchMatchedNodes = useMemo(() => {
+    const q = nodeSearchQuery.trim().toLowerCase();
+    if (!q) return container.allNodes;
+    return container.allNodes.filter((n) => {
+      const haystack = [
+        n.nodeID,
+        n.speakerName,
+        n.dialogueText,
+        ...n.choices.map((c) => c.choiceText),
+      ]
+        .join(' ')
+        .toLowerCase();
+      return haystack.includes(q);
+    });
+  }, [container.allNodes, nodeSearchQuery]);
+
+  const contextMenuNode =
+    contextMenu?.kind === 'node'
+      ? container.allNodes.find((n) => n.nodeID === contextMenu.nodeId)
+      : null;
+
   return (
     <div className="app-shell" data-theme={darkMode ? 'dark' : 'light'}>
       <header className="top-toolbar">
@@ -823,17 +1203,22 @@ function DialogueEditorApp() {
             <HardDrive size={15} />{' '}
             <span>ローカルデータ ({library.items.length})</span>
           </button>
-          <input
-            type="text"
-            className={`toolbar-name-input ${!activeEntry.name.trim() ? 'is-empty' : ''}`}
-            value={activeEntry.name}
-            onChange={(e) =>
-              handleRenameContainer(activeEntry.id, e.target.value)
-            }
-            placeholder="なんのコンテナか入力..."
-            aria-label="コンテナ名"
+          <label
+            className={`toolbar-name-field ${!activeEntry.name.trim() ? 'is-empty' : ''}`}
             title="この会話コンテナの名前（なんの会話か入力してください）"
-          />
+          >
+            <span className="toolbar-name-label">会話名</span>
+            <input
+              type="text"
+              className="toolbar-name-input"
+              value={activeEntry.name}
+              onChange={(e) =>
+                handleRenameContainer(activeEntry.id, e.target.value)
+              }
+              placeholder="名前を入力してください..."
+              aria-label="会話名（コンテナ名）"
+            />
+          </label>
           <button
             type="button"
             className={`toolbar-sync-pill sync-${activeSendStatus}`}
@@ -852,7 +1237,9 @@ function DialogueEditorApp() {
             )}
             {activeSendStatus === 'unsent' && <span>未送信</span>}
           </button>
-          <span className="node-count">{container.allNodes.length} 件の会話</span>
+          <span className="node-count toolbar-quiet">
+            {container.allNodes.length} 件の会話
+          </span>
         </div>
 
         <div className="toolbar-actions">
@@ -907,7 +1294,7 @@ function DialogueEditorApp() {
 
           <button
             type="button"
-            className="btn-secondary"
+            className="btn-secondary btn-quiet"
             onClick={() => setDarkMode((prev) => !prev)}
             title={
               darkMode ? 'ライトモードに切り替え' : 'ダークモードに切り替え'
@@ -983,6 +1370,48 @@ function DialogueEditorApp() {
             onPaneClick={() => {
               setSelectedEdgeId(null);
               setConnectingHint(false);
+              setContextMenu(null);
+            }}
+            onMoveStart={() => setContextMenu(null)}
+            onPaneContextMenu={(event) => {
+              event.preventDefault();
+              const pos = clampMenuPosition(event.clientX, event.clientY);
+              const flowPos = screenToFlowPosition({
+                x: event.clientX,
+                y: event.clientY,
+              });
+              setContextMenu({
+                kind: 'pane',
+                x: pos.x,
+                y: pos.y,
+                flowPos: {
+                  x: Math.round(flowPos.x - 110),
+                  y: Math.round(flowPos.y - 45),
+                },
+              });
+            }}
+            onNodeContextMenu={(event, node) => {
+              event.preventDefault();
+              setSelectedNodeId(node.id);
+              setSelectedEdgeId(null);
+              const pos = clampMenuPosition(event.clientX, event.clientY);
+              setContextMenu({
+                kind: 'node',
+                x: pos.x,
+                y: pos.y,
+                nodeId: node.id,
+              });
+            }}
+            onEdgeContextMenu={(event, edge) => {
+              event.preventDefault();
+              setSelectedEdgeId(edge.id);
+              const pos = clampMenuPosition(event.clientX, event.clientY);
+              setContextMenu({
+                kind: 'edge',
+                x: pos.x,
+                y: pos.y,
+                edgeId: edge.id,
+              });
             }}
             forceColorMode={darkMode ? 'dark' : 'light'}
             fitView
@@ -991,31 +1420,185 @@ function DialogueEditorApp() {
           >
             <Background gap={18} size={1} />
             <Panel position="top-left">
-              <div className="graph-panel-row">
-                <button
-                  type="button"
-                  className="btn-secondary btn-sm graph-panel-btn"
-                  disabled={container.allNodes.length <= 1}
-                  title={
-                    container.allNodes.length <= 1
-                      ? '2件以上のノードがあると自動整列できます'
-                      : '開始ノードから順に整列'
-                  }
-                  onClick={handleAutoLayout}
-                >
-                  <LayoutGrid size={14} /> 自動整列
-                </button>
-                <button
-                  type="button"
-                  className="btn-secondary btn-sm graph-panel-btn"
-                  disabled={container.allNodes.length === 0}
-                  title="すべてのノードが画面に収まるように表示"
-                  onClick={() =>
-                    fitView({ padding: 0.22, duration: 220, maxZoom: 1.2 })
-                  }
-                >
-                  <Maximize2 size={14} /> 全体表示
-                </button>
+              <div className="graph-panel-col">
+                <div className="graph-panel-row">
+                  <button
+                    type="button"
+                    className="btn-secondary btn-sm graph-panel-btn btn-quiet"
+                    disabled={undoStack.length === 0}
+                    title="直前の操作を取り消す (Ctrl+Z)"
+                    onClick={handleUndo}
+                  >
+                    <Undo2 size={14} /> 戻す
+                  </button>
+                  <button
+                    type="button"
+                    className="btn-secondary btn-sm graph-panel-btn btn-quiet"
+                    disabled={redoStack.length === 0}
+                    title="取り消した操作をやり直す (Ctrl+Y)"
+                    onClick={handleRedo}
+                  >
+                    <Redo2 size={14} />
+                  </button>
+                  <button
+                    type="button"
+                    className="btn-secondary btn-sm graph-panel-btn btn-quiet"
+                    disabled={container.allNodes.length <= 1}
+                    title={
+                      container.allNodes.length <= 1
+                        ? '2件以上のノードがあると自動整列できます'
+                        : '開始ノードから順に整列'
+                    }
+                    onClick={handleAutoLayout}
+                  >
+                    <LayoutGrid size={14} /> 自動整列
+                  </button>
+                  <button
+                    type="button"
+                    className="btn-secondary btn-sm graph-panel-btn btn-quiet"
+                    disabled={container.allNodes.length === 0}
+                    title="すべてのノードが画面に収まるように表示"
+                    onClick={() =>
+                      fitView({ padding: 0.22, duration: 220, maxZoom: 1.2 })
+                    }
+                  >
+                    <Maximize2 size={14} /> 全体表示
+                  </button>
+                  <button
+                    type="button"
+                    className={`btn-secondary btn-sm graph-panel-btn ${
+                      nodeSearchOpen ? 'is-active' : 'btn-quiet'
+                    }`}
+                    disabled={container.allNodes.length === 0}
+                    title="ノードID・話者名・セリフから検索して移動"
+                    onClick={() => setNodeSearchOpen((prev) => !prev)}
+                  >
+                    <Search size={14} /> 検索
+                  </button>
+                  <button
+                    type="button"
+                    className={`btn-secondary btn-sm graph-panel-btn ${
+                      diagnostics.issueCount > 0 ? 'graph-btn-warn' : 'btn-quiet'
+                    }`}
+                    disabled={container.allNodes.length === 0}
+                    title="孤立ノード・未接続のチェック"
+                    onClick={() => {
+                      setDiagnosticsTab('health');
+                      setDiagnosticsOpen(true);
+                    }}
+                  >
+                    {diagnostics.issueCount > 0 ? (
+                      <AlertTriangle size={14} />
+                    ) : (
+                      <CheckCircle2 size={14} />
+                    )}{' '}
+                    診断
+                    {diagnostics.issueCount > 0 && (
+                      <span className="graph-badge-count">
+                        {diagnostics.issueCount}
+                      </span>
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn-secondary btn-sm graph-panel-btn btn-quiet"
+                    disabled={container.allNodes.length === 0}
+                    title="自由記述の [演出メモ] を会話全体から抽出"
+                    onClick={() => {
+                      setDiagnosticsTab('memos');
+                      setDiagnosticsOpen(true);
+                    }}
+                  >
+                    <StickyNote size={14} /> メモ
+                    {customMemos.length > 0 && (
+                      <span className="graph-badge-count graph-badge-muted">
+                        {customMemos.length}
+                      </span>
+                    )}
+                  </button>
+                </div>
+
+                {nodeSearchOpen && (
+                  <div className="graph-search-popover">
+                    <div className="graph-search-input-row">
+                      <Search size={13} className="graph-search-icon" />
+                      <input
+                        ref={searchInputRef}
+                        type="text"
+                        className="cmd-search-input graph-search-input"
+                        value={nodeSearchQuery}
+                        placeholder="ID・話者・セリフで検索..."
+                        onChange={(e) => setNodeSearchQuery(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Escape') {
+                            setNodeSearchOpen(false);
+                          } else if (
+                            e.key === 'Enter' &&
+                            searchMatchedNodes.length > 0
+                          ) {
+                            handleJumpToNode(searchMatchedNodes[0].nodeID);
+                          }
+                        }}
+                      />
+                      <button
+                        type="button"
+                        className="btn-icon"
+                        onClick={() => setNodeSearchOpen(false)}
+                        aria-label="検索を閉じる"
+                      >
+                        <X size={14} />
+                      </button>
+                    </div>
+                    <div className="graph-search-results">
+                      {searchMatchedNodes.length === 0 ? (
+                        <div className="graph-search-empty">
+                          一致するノードがありません
+                        </div>
+                      ) : (
+                        searchMatchedNodes.map((n) => {
+                          const isStart = n.nodeID === container.startNodeID;
+                          const isIso = Boolean(
+                            container.startNodeID &&
+                              !diagnostics.reachableIds.has(n.nodeID),
+                          );
+                          return (
+                            <button
+                              key={n.nodeID}
+                              type="button"
+                              className={`graph-search-item ${
+                                n.nodeID === selectedNodeId ? 'active' : ''
+                              }`}
+                              onClick={() => {
+                                handleJumpToNode(n.nodeID);
+                                setNodeSearchOpen(false);
+                              }}
+                            >
+                              <div className="graph-search-item-head">
+                                <code>{n.nodeID}</code>
+                                {n.speakerName && (
+                                  <span className="graph-search-speaker">
+                                    {n.speakerName}
+                                  </span>
+                                )}
+                                {isStart && (
+                                  <span className="start-badge">開始</span>
+                                )}
+                                {isIso && (
+                                  <span className="node-warn-badge node-warn-isolated">
+                                    孤立
+                                  </span>
+                                )}
+                              </div>
+                              <div className="graph-search-item-text">
+                                {n.dialogueText.trim() || '（セリフ未入力）'}
+                              </div>
+                            </button>
+                          );
+                        })
+                      )}
+                    </div>
+                  </div>
+                )}
               </div>
             </Panel>
             {connectingHint && (
@@ -1038,7 +1621,18 @@ function DialogueEditorApp() {
                 </Panel>
               )}
             <Controls />
-            <MiniMap className="desktop-only" />
+            <MiniMap
+              className="desktop-only"
+              pannable
+              zoomable
+              ariaLabel="全体マップ（ドラッグやクリックで画面移動）"
+              onClick={(_event, position) => {
+                setCenter(position.x, position.y, {
+                  zoom: getZoom(),
+                  duration: 200,
+                });
+              }}
+            />
           </ReactFlow>
 
           {selectedNode && !mobileInspectorOpen && (
@@ -1049,6 +1643,137 @@ function DialogueEditorApp() {
             >
               <SlidersHorizontal size={16} /> {selectedNode.nodeID} を編集
             </button>
+          )}
+
+          {contextMenu && (
+            <div
+              ref={contextMenuRef}
+              className="graph-context-menu"
+              style={{ left: contextMenu.x, top: contextMenu.y }}
+              role="menu"
+            >
+              {contextMenu.kind === 'pane' && (
+                <>
+                  <button
+                    type="button"
+                    className="context-menu-item context-menu-item-primary"
+                    role="menuitem"
+                    onClick={() => {
+                      addNodeAtPosition(contextMenu.flowPos);
+                      setContextMenu(null);
+                    }}
+                  >
+                    <Plus size={14} /> ここに会話ノードを追加
+                  </button>
+                  <button
+                    type="button"
+                    className="context-menu-item"
+                    role="menuitem"
+                    disabled={container.allNodes.length === 0}
+                    onClick={() => {
+                      fitView({ padding: 0.22, duration: 220, maxZoom: 1.2 });
+                      setContextMenu(null);
+                    }}
+                  >
+                    <Maximize2 size={14} /> 全体表示
+                  </button>
+                  <button
+                    type="button"
+                    className="context-menu-item"
+                    role="menuitem"
+                    disabled={container.allNodes.length <= 1}
+                    onClick={() => {
+                      handleAutoLayout();
+                      setContextMenu(null);
+                    }}
+                  >
+                    <LayoutGrid size={14} /> 自動整列
+                  </button>
+                </>
+              )}
+
+              {contextMenu.kind === 'node' && (
+                <>
+                  <button
+                    type="button"
+                    className="context-menu-item"
+                    role="menuitem"
+                    onClick={() => {
+                      setSelectedNodeId(contextMenu.nodeId);
+                      setMobileInspectorOpen(true);
+                      setContextMenu(null);
+                    }}
+                  >
+                    <SlidersHorizontal size={14} /> この会話を編集
+                  </button>
+                  {contextMenuNode && contextMenuNode.choices.length === 0 && (
+                    <button
+                      type="button"
+                      className="context-menu-item context-menu-item-primary"
+                      role="menuitem"
+                      onClick={() => {
+                        handleAddNextNode(contextMenu.nodeId);
+                        setContextMenu(null);
+                      }}
+                    >
+                      <ArrowRight size={14} /> 次の会話ノードを追加
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className="context-menu-item"
+                    role="menuitem"
+                    onClick={() => {
+                      handleDuplicateNode(contextMenu.nodeId);
+                      setContextMenu(null);
+                    }}
+                  >
+                    <Copy size={14} /> このノードを複製
+                  </button>
+                  {contextMenu.nodeId !== container.startNodeID && (
+                    <button
+                      type="button"
+                      className="context-menu-item"
+                      role="menuitem"
+                      onClick={() => {
+                        setContainer((prev) => ({
+                          ...prev,
+                          startNodeID: contextMenu.nodeId,
+                        }));
+                        setContextMenu(null);
+                      }}
+                    >
+                      <Play size={14} /> 開始地点にする
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className="context-menu-item context-menu-item-danger"
+                    role="menuitem"
+                    onClick={() => {
+                      handleDeleteNode(contextMenu.nodeId);
+                      setContextMenu(null);
+                    }}
+                  >
+                    <Trash2 size={14} /> このノードを削除
+                  </button>
+                </>
+              )}
+
+              {contextMenu.kind === 'edge' && (
+                <button
+                  type="button"
+                  className="context-menu-item context-menu-item-danger"
+                  role="menuitem"
+                  onClick={() => {
+                    deleteEdgeById(contextMenu.edgeId);
+                    setContextMenu(null);
+                  }}
+                >
+                  <Trash2 size={14} /> この接続線を削除
+                </button>
+              )}
+            </div>
           )}
         </div>
 
@@ -1066,6 +1791,8 @@ function DialogueEditorApp() {
             onSetStart={(id) =>
               setContainer((prev) => ({ ...prev, startNodeID: id }))
             }
+            onAddNextNode={handleAddNextNode}
+            onDuplicateNode={handleDuplicateNode}
             onDelete={handleDeleteNode}
             onCloseMobile={() => setMobileInspectorOpen(false)}
           />
@@ -1112,6 +1839,19 @@ function DialogueEditorApp() {
       />
 
       <HelpModal isOpen={helpOpen} onClose={() => setHelpOpen(false)} />
+
+      <DialogueDiagnosticsModal
+        isOpen={diagnosticsOpen}
+        initialTab={diagnosticsTab}
+        containerName={activeEntry.name}
+        diagnostics={diagnostics}
+        memos={customMemos}
+        onClose={() => setDiagnosticsOpen(false)}
+        onJumpToNode={handleJumpToNode}
+        onSetStartNode={(id) =>
+          setContainer((prev) => ({ ...prev, startNodeID: id }))
+        }
+      />
     </div>
   );
 }

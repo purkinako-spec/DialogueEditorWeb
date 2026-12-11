@@ -7,13 +7,15 @@ export interface DialogueFlowNodeData extends Record<string, unknown> {
   dialogueNode: DialogueNode;
   isStart: boolean;
   missingTarget?: boolean;
+  isUnreachable?: boolean;
 }
 
 export const DialogueNodeCard = memo(function DialogueNodeCard({
   data,
   selected,
 }: NodeProps) {
-  const { dialogueNode, isStart, missingTarget } = data as DialogueFlowNodeData;
+  const { dialogueNode, isStart, missingTarget, isUnreachable } =
+    data as DialogueFlowNodeData;
   const hasChoices = dialogueNode.choices.length > 0;
 
   return (
@@ -31,6 +33,14 @@ export const DialogueNodeCard = memo(function DialogueNodeCard({
       <div className="node-header">
         <span className="node-id">{dialogueNode.nodeID}</span>
         <div className="node-badges">
+          {isUnreachable && (
+            <span
+              className="node-warn-badge node-warn-isolated"
+              title="開始地点から到達できない孤立ノードです"
+            >
+              孤立
+            </span>
+          )}
           {missingTarget && (
             <span
               className="node-warn-badge"

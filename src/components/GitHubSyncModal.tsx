@@ -148,9 +148,7 @@ export function GitHubSyncModal({
   const [previewParseError, setPreviewParseError] = useState<string | null>(
     null,
   );
-  const [previewSubTab, setPreviewSubTab] = useState<'dialogue' | 'raw'>(
-    'dialogue',
-  );
+  const [showPreview, setShowPreview] = useState(false);
   const [confirmingOverwrite, setConfirmingOverwrite] = useState(false);
   const [simNodeId, setSimNodeId] = useState<string>('');
   const [simHistory, setSimHistory] = useState<string[]>([]);
@@ -253,7 +251,7 @@ export function GitHubSyncModal({
           const container = parseDialogueContainerJson(file.content);
           setPreviewContainer(container);
           setPreviewParseError(null);
-          setPreviewSubTab('dialogue');
+          setShowPreview(false);
           setConfirmingOverwrite(false);
           resetPreviewSimulation(container);
         } catch (parseErr) {
@@ -263,7 +261,7 @@ export function GitHubSyncModal({
               ? parseErr.message
               : 'DialogueContainer として解析できませんでした。',
           );
-          setPreviewSubTab('raw');
+          setShowPreview(true);
         }
       } catch (err) {
         setReceiveError(
@@ -679,10 +677,10 @@ export function GitHubSyncModal({
 
         {settingsOpen && (
           <div className="gh-settings-drawer">
-            <div className="field-group">
+            <div className="field-group field-group-primary">
               <span>
                 <KeyRound size={12} style={{ verticalAlign: '-2px' }} /> GitHub
-                トークン (PAT / 送信・非公開リポジトリ用)
+                トークン (データを送るための鍵)
               </span>
               <div className="inline-input-row">
                 <input
@@ -701,104 +699,116 @@ export function GitHubSyncModal({
               </div>
             </div>
 
-            {repos.length > 0 && (
-              <label className="field-group">
-                <span>リポジトリを選択</span>
-                <select
-                  value={
-                    repos.some((r) => r.fullName === repoSlug) ? repoSlug : ''
-                  }
-                  onChange={(e) => {
-                    const val = e.target.value;
-                    if (!val) return;
-                    setRepoSlug(val);
-                    const found = repos.find((r) => r.fullName === val);
-                    if (found) setBranch(found.defaultBranch);
-                    handleLoadBranches(val);
-                    setTreeLoadedOnce(false);
-                  }}
-                >
-                  <option value="">
-                    {loadingRepos
-                      ? '読み込み中...'
-                      : '（リポジトリを選択してください）'}
-                  </option>
-                  {repos.map((r) => (
-                    <option key={r.fullName} value={r.fullName}>
-                      {r.fullName}
-                      {r.private ? ' [Private]' : ''}
-                    </option>
-                  ))}
-                </select>
-              </label>
-            )}
+            <details
+              className="optional-details"
+              open={!parseGitHubInput(repoSlug) || undefined}
+            >
+              <summary>
+                詳細設定（リポジトリ・ブランチ・通常は変更不要）
+              </summary>
+              <div className="optional-details-body">
+                {repos.length > 0 && (
+                  <label className="field-group">
+                    <span>リポジトリを選択</span>
+                    <select
+                      value={
+                        repos.some((r) => r.fullName === repoSlug)
+                          ? repoSlug
+                          : ''
+                      }
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        if (!val) return;
+                        setRepoSlug(val);
+                        const found = repos.find((r) => r.fullName === val);
+                        if (found) setBranch(found.defaultBranch);
+                        handleLoadBranches(val);
+                        setTreeLoadedOnce(false);
+                      }}
+                    >
+                      <option value="">
+                        {loadingRepos
+                          ? '読み込み中...'
+                          : '（リポジトリを選択してください）'}
+                      </option>
+                      {repos.map((r) => (
+                        <option key={r.fullName} value={r.fullName}>
+                          {r.fullName}
+                          {r.private ? ' [Private]' : ''}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                )}
 
-            <div className="two-col-grid">
-              <label className="field-group">
-                <span>リポジトリ (owner/repo)</span>
-                <div className="inline-input-row">
+                <div className="two-col-grid">
+                  <label className="field-group">
+                    <span>リポジトリ (owner/repo)</span>
+                    <div className="inline-input-row">
+                      <input
+                        type="text"
+                        value={repoSlug}
+                        placeholder="purkinako-spec/DialogueEditorWeb"
+                        onChange={(e) => {
+                          setRepoSlug(e.target.value);
+                          setTreeLoadedOnce(false);
+                        }}
+                      />
+                      <button
+                        type="button"
+                        className="btn-secondary btn-sm"
+                        onClick={() => {
+                          handleLoadBranches();
+                          if (tab === 'receive') loadReceiveTree();
+                        }}
+                        disabled={!repoSlug.trim()}
+                        title="ブランチ・一覧を更新"
+                      >
+                        <RefreshCw size={13} />
+                      </button>
+                    </div>
+                  </label>
+
+                  <label className="field-group">
+                    <span>ブランチ</span>
+                    <input
+                      type="text"
+                      list="github-shared-branches"
+                      value={branch}
+                      placeholder="main"
+                      onChange={(e) => {
+                        setBranch(e.target.value);
+                        setTreeLoadedOnce(false);
+                      }}
+                    />
+                    <datalist id="github-shared-branches">
+                      {branches.map((b) => (
+                        <option key={b} value={b} />
+                      ))}
+                    </datalist>
+                  </label>
+                </div>
+
+                <label className="checkbox-row">
                   <input
-                    type="text"
-                    value={repoSlug}
-                    placeholder="purkinako-spec/DialogueEditorWeb"
+                    type="checkbox"
+                    checked={includeAllFolders}
                     onChange={(e) => {
-                      setRepoSlug(e.target.value);
-                      setTreeLoadedOnce(false);
+                      const checked = e.target.checked;
+                      setIncludeAllFolders(checked);
+                      if (repoSlug.trim() && tab === 'receive') {
+                        loadReceiveTree(repoSlug, branch, checked);
+                      } else {
+                        setTreeLoadedOnce(false);
+                      }
                     }}
                   />
-                  <button
-                    type="button"
-                    className="btn-secondary btn-sm"
-                    onClick={() => {
-                      handleLoadBranches();
-                      if (tab === 'receive') loadReceiveTree();
-                    }}
-                    disabled={!repoSlug.trim()}
-                    title="ブランチ・一覧を更新"
-                  >
-                    <RefreshCw size={13} />
-                  </button>
-                </div>
-              </label>
-
-              <label className="field-group">
-                <span>ブランチ</span>
-                <input
-                  type="text"
-                  list="github-shared-branches"
-                  value={branch}
-                  placeholder="main"
-                  onChange={(e) => {
-                    setBranch(e.target.value);
-                    setTreeLoadedOnce(false);
-                  }}
-                />
-                <datalist id="github-shared-branches">
-                  {branches.map((b) => (
-                    <option key={b} value={b} />
-                  ))}
-                </datalist>
-              </label>
-            </div>
-
-            <label className="checkbox-row">
-              <input
-                type="checkbox"
-                checked={includeAllFolders}
-                onChange={(e) => {
-                  const checked = e.target.checked;
-                  setIncludeAllFolders(checked);
-                  if (repoSlug.trim() && tab === 'receive') {
-                    loadReceiveTree(repoSlug, branch, checked);
-                  } else {
-                    setTreeLoadedOnce(false);
-                  }
-                }}
-              />
-              <span>
-                受信時に <code>{defaultFolder}/</code> 以外のフォルダも表示する
-              </span>
-            </label>
+                  <span>
+                    受信時に <code>{defaultFolder}/</code> 以外のフォルダも表示する
+                  </span>
+                </label>
+              </div>
+            </details>
           </div>
         )}
 
@@ -829,7 +839,7 @@ export function GitHubSyncModal({
                     <span>送信には GitHub トークン (PAT) が必要です。</span>
                     <button
                       type="button"
-                      className="btn-secondary btn-sm"
+                      className="btn-primary btn-sm"
                       onClick={() => setSettingsOpen(true)}
                     >
                       接続設定を開く
@@ -838,7 +848,7 @@ export function GitHubSyncModal({
                 </div>
               )}
 
-              <label className="field-group">
+              <label className="field-group field-group-primary">
                 <span>送信するコンテナ</span>
                 <div className="select-with-badge">
                   <select
@@ -878,8 +888,8 @@ export function GitHubSyncModal({
               </label>
 
               {!showSendOptions && (
-                <label className="field-group">
-                  <span>保存ファイル名</span>
+                <label className="field-group field-group-primary">
+                  <span>保存ファイル名（自動入力・変更も可）</span>
                   <input
                     type="text"
                     value={sendFileName}
@@ -1105,24 +1115,37 @@ export function GitHubSyncModal({
                 <div className="preview-panel">
                   <div className="preview-header">
                     <div className="preview-meta">
-                      <code>{fetchedMeta.path}</code>
+                      <code>
+                        {fetchedMeta.path.split('/').pop() || fetchedMeta.path}
+                      </code>
                       {previewContainer && (
                         <span className="preview-stats">
-                          {previewContainer.allNodes.length}ノード ・ 開始:{' '}
-                          {previewContainer.startNodeID || '未設定'}
+                          {previewContainer.allNodes.length} 件の会話
                         </span>
                       )}
                     </div>
-                    {isSafeGitHubUrl(fetchedMeta.htmlUrl) && (
-                      <a
-                        href={fetchedMeta.htmlUrl}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="preview-ext-link"
-                      >
-                        GitHubで開く <ExternalLink size={12} />
-                      </a>
-                    )}
+                    <div className="gh-tree-actions">
+                      {previewContainer && (
+                        <button
+                          type="button"
+                          className={`btn-secondary btn-sm ${showPreview ? 'is-active' : ''}`}
+                          onClick={() => setShowPreview((prev) => !prev)}
+                        >
+                          <Play size={12} />
+                          {showPreview ? 'プレビューを閉じる' : 'プレビューを見る'}
+                        </button>
+                      )}
+                      {isSafeGitHubUrl(fetchedMeta.htmlUrl) && (
+                        <a
+                          href={fetchedMeta.htmlUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="preview-ext-link btn-quiet"
+                        >
+                          GitHub <ExternalLink size={12} />
+                        </a>
+                      )}
+                    </div>
                   </div>
 
                   {previewParseError && (
@@ -1132,76 +1155,10 @@ export function GitHubSyncModal({
                     </div>
                   )}
 
-                  <div className="preview-subtabs">
-                    {previewContainer && (
-                      <button
-                        type="button"
-                        className={`preview-subtab ${
-                          previewSubTab === 'dialogue' ? 'active' : ''
-                        }`}
-                        onClick={() => setPreviewSubTab('dialogue')}
-                      >
-                        <Play size={13} /> 会話プレビュー
-                      </button>
-                    )}
-                    <button
-                      type="button"
-                      className={`preview-subtab ${
-                        previewSubTab === 'raw' ? 'active' : ''
-                      }`}
-                      onClick={() => setPreviewSubTab('raw')}
-                    >
-                      Raw JSON
-                    </button>
-                  </div>
-
-                  {previewSubTab === 'dialogue' && previewContainer && (
+                  {showPreview && previewContainer && (
                     <div className="dialogue-sim-box">
-                      <div className="sim-toolbar">
-                        <select
-                          value={simNodeId}
-                          onChange={(e) => {
-                            setSimNodeId(e.target.value);
-                            setSimHistory((prev) => [...prev, e.target.value]);
-                          }}
-                        >
-                          {previewContainer.allNodes.map((n) => (
-                            <option key={n.nodeID} value={n.nodeID}>
-                              {n.nodeID}
-                              {n.speakerName ? ` (${n.speakerName})` : ''}
-                            </option>
-                          ))}
-                        </select>
-                        <div className="sim-controls">
-                          <button
-                            type="button"
-                            className="btn-secondary btn-sm"
-                            disabled={simHistory.length <= 1}
-                            onClick={handleStepBackSimulation}
-                          >
-                            戻る
-                          </button>
-                          <button
-                            type="button"
-                            className="btn-secondary btn-sm"
-                            onClick={() =>
-                              resetPreviewSimulation(previewContainer)
-                            }
-                          >
-                            <RotateCcw size={13} /> 最初から
-                          </button>
-                        </div>
-                      </div>
-
                       {currentSimNode ? (
                         <div className="sim-stage">
-                          <div className="sim-node-meta">
-                            <code>{currentSimNode.nodeID}</code>
-                            {currentSimNode.nodeID ===
-                              previewContainer.startNodeID && (
-                              <span className="start-badge">開始</span>
-                            )}
-                          </div>
                           {currentSimNode.speakerName && (
                             <div className="sim-speaker">
                               {currentSimNode.speakerName}
@@ -1214,7 +1171,7 @@ export function GitHubSyncModal({
                           {currentSimNode.choices.length > 0 ? (
                             <div className="sim-choices">
                               {currentSimNode.choices.map((ch, idx) => (
-                                  <button
+                                <button
                                   key={idx}
                                   type="button"
                                   className="sim-choice-btn"
@@ -1230,18 +1187,10 @@ export function GitHubSyncModal({
                                 >
                                   <span>
                                     {ch.choiceText || `選択肢 ${idx + 1}`}
-                                    {ch.conditionKey && (
-                                      <small className="sim-cond">
-                                        {' '}
-                                        [{ch.conditionKey}]
-                                      </small>
-                                    )}
                                   </span>
-                                  <span className="sim-target">
-                                    {ch.targetNodeID
-                                      ? `→ ${ch.targetNodeID}`
-                                      : '（未接続）'}
-                                  </span>
+                                  {!ch.targetNodeID && (
+                                    <span className="sim-target">（未接続）</span>
+                                  )}
                                 </button>
                               ))}
                             </div>
@@ -1255,11 +1204,10 @@ export function GitHubSyncModal({
                                 )
                               }
                             >
-                              次へ ({currentSimNode.nextNodeID}){' '}
-                              <ArrowRight size={14} />
+                              次へ <ArrowRight size={14} />
                             </button>
                           ) : (
-                            <div className="sim-end">会話の終端です。</div>
+                            <div className="sim-end">会話の終わりです。</div>
                           )}
                         </div>
                       ) : (
@@ -1267,10 +1215,32 @@ export function GitHubSyncModal({
                           ノードが見つかりません（ID: {simNodeId}）。
                         </div>
                       )}
+
+                      <div className="sim-toolbar">
+                        <div className="sim-controls">
+                          <button
+                            type="button"
+                            className="btn-secondary btn-sm btn-quiet"
+                            disabled={simHistory.length <= 1}
+                            onClick={handleStepBackSimulation}
+                          >
+                            戻る
+                          </button>
+                          <button
+                            type="button"
+                            className="btn-secondary btn-sm btn-quiet"
+                            onClick={() =>
+                              resetPreviewSimulation(previewContainer)
+                            }
+                          >
+                            <RotateCcw size={12} /> 最初から
+                          </button>
+                        </div>
+                      </div>
                     </div>
                   )}
 
-                  {previewSubTab === 'raw' && (
+                  {showPreview && previewParseError && (
                     <pre className="preview-raw-json">
                       <code>{fetchedMeta.rawContent}</code>
                     </pre>
