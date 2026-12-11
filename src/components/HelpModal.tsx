@@ -2,9 +2,11 @@ import { useState } from 'react';
 import {
   AlertTriangle,
   CloudUpload,
+  Compass,
   GitBranch,
   HardDrive,
   HelpCircle,
+  KeyRound,
   Play,
   X,
 } from 'lucide-react';
@@ -14,13 +16,20 @@ interface HelpModalProps {
   onClose: () => void;
 }
 
-type HelpCategory = 'basic' | 'editing' | 'local' | 'github' | 'trouble';
+type HelpCategory =
+  | 'start'
+  | 'basic'
+  | 'editing'
+  | 'local'
+  | 'github'
+  | 'trouble';
 
 const CATEGORIES: Array<{
   id: HelpCategory;
   label: string;
   icon: typeof HelpCircle;
 }> = [
+  { id: 'start', label: '始め方', icon: Compass },
   { id: 'basic', label: '基本操作', icon: Play },
   { id: 'editing', label: 'ノード・分岐', icon: GitBranch },
   { id: 'local', label: 'ローカル保存', icon: HardDrive },
@@ -29,7 +38,7 @@ const CATEGORIES: Array<{
 ];
 
 export function HelpModal({ isOpen, onClose }: HelpModalProps) {
-  const [category, setCategory] = useState<HelpCategory>('basic');
+  const [category, setCategory] = useState<HelpCategory>('start');
 
   if (!isOpen) return null;
 
@@ -70,6 +79,177 @@ export function HelpModal({ isOpen, onClose }: HelpModalProps) {
         </div>
 
         <div className="modal-body help-body">
+          {category === 'start' && (
+            <div className="help-section">
+              <div className="help-card help-card-accent">
+                <h4>
+                  <KeyRound size={14} /> GitHubトークンについて
+                </h4>
+                <p className="help-lead">
+                  GitHubトークンは、データを送るための<strong>「鍵」</strong>のようなものです。これを設定することで、作成した会話データをこのエディターからGitHubへ直接保存（送信）できるようになります。
+                </p>
+                <ul>
+                  <li>
+                    <strong>GitHubトークンの受け取り方</strong>: <strong>きなこに問い合わせる</strong>、または<strong>持っている人にもらう</strong>ことで受け取れます（受け取ったトークンをコピーしてそのまま使います）。
+                  </li>
+                  <li>
+                    <strong>入力する場所</strong>: 上部ツールバーの{' '}
+                    <strong>「GitHub送信」</strong>（または{' '}
+                    <strong>「GitHub受信」</strong>）を開き、上部の{' '}
+                    <strong>「接続設定」</strong> にある「GitHubトークン」欄に貼り付けて{' '}
+                    <strong>「保存」</strong> を押します。
+                  </li>
+                  <li>
+                    <strong>一度設定すればOK</strong>: トークンはこのブラウザ内に保存されるため、同じブラウザで作業する間は毎回入力し直す必要はありません。
+                  </li>
+                  <li>
+                    <strong>受信だけの場合</strong>: 公開リポジトリの会話を見る・受け取るだけなら、トークンなしでも利用できます。
+                  </li>
+                </ul>
+              </div>
+
+              <div className="help-card">
+                <h4>① セットアップと最初の会話の作り方</h4>
+                <p className="help-lead">
+                  初めて会話を作ってGitHubへ送るまでの基本の流れです。上から順番に進めてください。
+                </p>
+                <ol className="help-step-list">
+                  <li className="help-step-item">
+                    <span className="help-step-badge">1</span>
+                    <div className="help-step-content">
+                      <div className="help-step-title">
+                        GitHubトークン（データを送るための鍵）を入力する
+                      </div>
+                      <p className="help-step-desc">
+                        上部ツールバーの <strong>「GitHub送信」</strong> → ウィンドウ上部の{' '}
+                        <strong>「接続設定」</strong> を開き、GitHubトークンを入力して{' '}
+                        <strong>「保存」</strong> を押します。
+                      </p>
+                      <div className="help-step-note">
+                        補足：ウィンドウ右上のバッジが緑色の <strong>「送信可」</strong>{' '}
+                        になっていれば準備完了です（トークンを入力しただけでは反映されないため、必ず「保存」を押してください）。
+                      </div>
+                    </div>
+                  </li>
+
+                  <li className="help-step-item">
+                    <span className="help-step-badge">2</span>
+                    <div className="help-step-content">
+                      <div className="help-step-title">会話の名前を決める</div>
+                      <p className="help-step-desc">
+                        画面左上にある「<strong>なんのコンテナか入力...</strong>」の入力欄に、作る会話のタイトルやシーン名（例：
+                        <code>第1章_村人との会話</code>）を入力します。
+                      </p>
+                      <div className="help-step-note">
+                        補足：ここで入力した名前は「ローカルデータ」一覧での見分け用になるほか、GitHub送信時の「保存ファイル名」にも自動でそのまま使われます。
+                      </div>
+                    </div>
+                  </li>
+
+                  <li className="help-step-item">
+                    <span className="help-step-badge">3</span>
+                    <div className="help-step-content">
+                      <div className="help-step-title">
+                        話者名・セリフ・[演出] を入れ、会話の流れをつなぐ
+                      </div>
+                      <p className="help-step-desc">
+                        グラフ上のノードをクリックすると右側に <strong>「会話の編集」</strong>{' '}
+                        が開きます。<strong>話者名</strong>と<strong>セリフ・本文</strong>（演出を入れたい場合は{' '}
+                        <code>[笑顔]</code> や <code>[画面を揺らす]</code>、継続演出の終わりは{' '}
+                        <code>[/演出名]</code>）を入力します。次に <strong>「会話ノードを追加」</strong>{' '}
+                        で会話ブロックを増やし、ノード右側の丸から次のノード左側の丸へドラッグして流れをつなぎます（スマホでは丸をタップ→接続先の丸をタップ）。
+                      </p>
+                      <div className="help-step-note">
+                        補足：分岐を作りたいときは編集パネルの <strong>「選択肢を追加」</strong>{' '}
+                        を使います。流れができたらツールバーの <strong>「テスト再生」</strong>{' '}
+                        で開始地点から実際の会話を確認できます。
+                      </div>
+                    </div>
+                  </li>
+
+                  <li className="help-step-item">
+                    <span className="help-step-badge">4</span>
+                    <div className="help-step-content">
+                      <div className="help-step-title">
+                        会話の流れが完成したら「GitHub送信」でデータを送る
+                      </div>
+                      <p className="help-step-desc">
+                        ツールバーの <strong>「GitHub送信」</strong> を開き、右下の{' '}
+                        <strong>「GitHubへ送信する」</strong> を押します。
+                      </p>
+                      <div className="help-step-note">
+                        補足：送信先リポジトリや保存ファイル名・コミットメッセージなどは<strong>基本的には自動で入力される</strong>ため、そのまま「GitHubへ送信する」を押すだけで問題ありません。
+                      </div>
+                      <div className="help-step-note help-step-note-warn">
+                        注意：もし <strong>「送信には GitHub トークン (PAT) が必要です。」</strong>{' '}
+                        と表示された場合は、手順1のトークン設定がうまくいっていません。同じ画面内の{' '}
+                        <strong>「接続設定を開く」</strong> からトークンを入力し直して「保存」を押してください。
+                      </div>
+                    </div>
+                  </li>
+                </ol>
+              </div>
+
+              <div className="help-card">
+                <h4>② データの受け取りと編集</h4>
+                <p className="help-lead">
+                  すでにGitHub上にある会話データを受け取って直し、もう一度送り直すまでの流れです。
+                </p>
+                <ol className="help-step-list">
+                  <li className="help-step-item">
+                    <span className="help-step-badge">1</span>
+                    <div className="help-step-content">
+                      <div className="help-step-title">
+                        「GitHub受信」から受け取るデータを選択して、「ローカルに新規追加」を押す
+                      </div>
+                      <p className="help-step-desc">
+                        上部ツールバーの <strong>「GitHub受信」</strong> を押し、一覧から受け取りたいJSONファイルを選びます。下の会話プレビューで中身を確認したら、右下の{' '}
+                        <strong>「ローカルに新規追加」</strong> を押します。
+                      </p>
+                      <div className="help-step-note">
+                        補足：すでに同じファイルから受け取ったデータがローカルにある場合は、<strong>「〇〇を最新に更新」</strong>（上書き）と{' '}
+                        <strong>「別データとして新規追加」</strong> のどちらかを選べます。
+                      </div>
+                    </div>
+                  </li>
+
+                  <li className="help-step-item">
+                    <span className="help-step-badge">2</span>
+                    <div className="help-step-content">
+                      <div className="help-step-title">
+                        編集するデータを左上の「ローカルデータ」から選択する
+                      </div>
+                      <p className="help-step-desc">
+                        画面左上の <strong>「ローカルデータ」</strong> ボタンを押し、保存一覧から先ほど取り込んだデータ（または編集したいデータ）をクリックして選びます。選んだらセリフや分岐を編集してください。
+                      </p>
+                      <div className="help-step-note">
+                        補足：受信した直後はそのまま編集画面が開きますが、別の会話と切り替えたり後から作業を再開したりしたいときは、左上の「ローカルデータ」からいつでも選べます（現在開いているデータには <strong>「編集中」</strong> バッジが付きます）。
+                      </div>
+                    </div>
+                  </li>
+
+                  <li className="help-step-item">
+                    <span className="help-step-badge">3</span>
+                    <div className="help-step-content">
+                      <div className="help-step-title">
+                        「再送信」から新しいデータを送信する
+                      </div>
+                      <p className="help-step-desc">
+                        編集が終わったら、左上の <strong>「ローカルデータ」</strong> 一覧にある該当データの右側{' '}
+                        <strong>「再送信」</strong> ボタン（または上部ツールバーの{' '}
+                        <strong>「GitHub送信」</strong>）を押し、<strong>「GitHubへ送信する」</strong>{' '}
+                        を実行します。
+                      </p>
+                      <div className="help-step-note">
+                        補足：受信時につながった保存先パスやリポジトリ情報が自動で引き継がれているため、そのまま送信するだけでGitHub上の元ファイルが新しい内容に更新されます。
+                      </div>
+                    </div>
+                  </li>
+                </ol>
+              </div>
+            </div>
+          )}
+
           {category === 'basic' && (
             <div className="help-section">
               <div className="help-card">
